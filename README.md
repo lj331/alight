@@ -16,48 +16,72 @@
 
 > **English Summary**: **Alight** is a lightweight, focused Windows command hub built with Tauri v2, React, TypeScript, and Rust. Started as a personal daily-driver launcher, it prioritizes instant response, low idle memory (~4 MB in power-saving reclaim mode), zero-debounce math & Chinese unit conversion, embedded streaming CLI execution, Clash proxy/TUN toggling, and a self-contained BitLocker VHDX vault—without an all-in-one plugin store. Code was co-authored and iterated with AI assistance.
 
+<p align="center">
+  <img src="assets/showcase-hero.gif" alt="Alight 核心交互演示：空查询态速览与 Clash 开关、零防抖计算器与历史抽屉、中文口语汇率换算、拼音首字母启动" width="760" />
+  <br />
+  <sub><em>呼出即用：空查询态高频速览与 Clash 实时开关 → 零防抖同步计算与历史抽屉 → 中文口语实时汇率换算 → 拼音首字母秒开应用</em></sub>
+</p>
+
 > [!NOTE]
 > **项目定位与开源说明**：Alight 是一款从个人自用起家的垂直效率工具，功能针对性强、**不做大而全的第三方插件商店**；代码全程由 AI 辅助协同编写与迭代，欢迎同好下载试用、Fork 二次定制或通过 Issue 交流反馈。
 
 ---
 
-## 核心特性详解
+## 核心特性与功能演示
 
 ### 1. 极速应用启动与高频速览
 - **后台缓存索引**：后台索引开始菜单与自定义目录中的快捷方式及可执行项，呼出时零实时全盘遍历。
 - **中文拼音与首字母检索**：内置拼音全拼、首字母缩写与模糊匹配，搭配 `MRU` 最近使用频次智能排序。
-- **常用项一键置顶（Pin）**：支持将高频应用或命令置顶固定，避免在长列表中反复检索。
-- **空查询态高频速览 + Clash 实时开关**：呼出主框且尚未输入任何字符时，直接呈现置顶与高频常用项，并在顶部/状态区提供 **Clash 实时代理状态一键开关**。
+- **常用项一键置顶（Pin）**：按 `Alt+P` 将高频应用或命令固定置顶，避免在长列表中被短期频次波动挤下去。
+- **空查询态高频速览 + Clash 实时开关**：呼出主框且尚未输入任何字符时，直接呈现 **Clash 实时代理状态一键开关** 以及置顶与最近常用的前 5 个应用，连命令都不用敲。
 
 ### 2. 零防抖同步计算器
 - **零延迟字符级求值**：内置零依赖递归下降表达式解析器（不引入 `mathjs` 等重型前端计算库），每敲一个字符即同步得出结果。
 - **完整运算支持**：支持一元负号、右结合幂运算、隐式乘法、前导小数、百分数与括号百分数、取模，以及 **14 个常用数学函数**（三角函数、对数、平方根、绝对值、取整等）与千分位复制。
-- **历史计算抽屉**：可按 `↓` 呼出本地持久化的历史计算抽屉，回溯与复用过往表达式。
+- **历史计算抽屉**：按 `↓` 展开本地持久化的历史计算抽屉，随时回溯与复用过往表达式。
 
 ### 3. 自然中文口语换算与实时汇率
 - **口语化输入即换算**：支持自然中文口语表达与自定义连接词（如 `100美元换人民币`、`32px转rem`、`25摄氏度等于多少华氏度`），零防抖实时给出结果。
 - **9 维度单位与多类工具**：覆盖 `px/rem`、长度、重量、容积、面积、速度、温度、存储容量、时间 9 大单位维度，并内置 **HEX / RGB / RGBA / HSL 色值互转**、**Unix 时间戳解析**与**二/八/十/十六进制双向换算**。
-- **12 小时缓存实时汇率**：自动通过公开接口拉取汇率并本地缓存 12 小时，离线或网络异常时平滑回退至内置参考汇率。
+- **12 小时缓存实时汇率**：自动通过公开汇率数据源拉取并本地缓存 12 小时，离线或网络异常时平滑回退至内置参考汇率。
 
 ### 4. 内嵌流式命令行（Run）与免编译脚本扩展
 - **安全前缀触发**：默认使用 `.` 触发命令行模式（自动避让 `.5` 等合法小数输入），支持 **PowerShell / CMD / Windows Terminal（WT）** 三种终端形态。
-- **0ms 实时流式输出**：支持命令执行后主窗内嵌实时流式回显输出，按 `Ctrl+C` 或 `Esc` 可安全清理完整子进程树，也支持独立终端打开与管理员提权运行，并记录预设命令与运行历史。
+- **0ms 实时流式输出**：命令执行后在主窗内嵌实时流式回显输出，按 `Ctrl+C` 或点击停止可安全清理完整子进程树，也支持独立终端打开（`Shift+Enter`）与管理员提权运行，并记录预设命令与运行历史。
 - **免编译脚本扩展**：扫描用户脚本目录下的 `.ps1` / `.bat` / `.cmd` / `.py` 文件，通过 `# @title`、`# @alias`、`# @mode` 等注释元数据即可直接注册为 Alight 命令并支持 `output` 流式回显。
 
+<p align="center">
+  <img src="assets/showcase-run.gif" alt="Alight 内嵌流式命令行演示" width="740" />
+  <br />
+  <sub><em>输入 <code>. ping -n 4 github.com</code> 回车，直接在毛玻璃面板内逐行流式回显输出，支持随时中止或切到外部终端</em></sub>
+</p>
+
 ### 5. Clash 代理总开关与分流规则
-- **记忆型代理总开关**：智能联动切换 **系统代理（System Proxy）** 与 **TUN 模式**，记住上次偏好状态并支持运行模式（Rule / Global / Direct）快速切换。
+- **记忆型代理总开关**：智能联动切换 **系统代理（System Proxy）** 与 **TUN 模式**，记住上次偏好状态并支持运行模式（规则 / 全局 / 直连）快速切换。
 - **分层客户端适配**：
   - **一级完整支持**：**Clash Party（Mihomo Party）**、**Clash Verge Rev**（完整读取配置、命名管道 / API 控制与规则覆写）。
-  - **二级通用兼容**：**Clash Nyanpasu**、**FlClash** 及任意兼容 **Mihomo Controller** 的客户端。
-- **分流规则 JS 覆写与热重载**：支持在 Alight 中快速读写与维护分流规则 JS 覆写脚本（保留必要网络护栏），并通过本地接口触发内核热重载。
+  - **二级通用兼容**：**Clash Nyanpasu**、**FlClash** 及任意兼容 **Mihomo External Controller** 的客户端。
+- **分流规则 JS 覆写与热重载**：在 Alight 内快速添加/删除域名或进程分流规则，保留必要 DNS 护栏并触发内核热重载。
+
+<p align="center">
+  <img src="assets/showcase-clash.gif" alt="Alight Clash 代理总开关与分流规则管理演示" width="740" />
+  <br />
+  <sub><em>输入 <code>clash</code> 打开代理与规则面板：一键同步开关系统代理与 TUN、切换规则/全局/直连模式，并添加分流规则即时热重载</em></sub>
+</p>
 
 ### 6. 自包含 BitLocker 私密保险库
-- **独立 VHDX 加密盘工作台**：内置自包含 BitLocker VHDX 驱动引擎（首次运行释放至用户应用数据目录），无需额外下载外部工具包。
-- **开箱即用的首次引导**：首次引导页即可直接完成私密保险库功能开关、初始化新建 VHDX 加密盘或加载已有 `.vhdx` 加密镜像。
-- **即发即走锁定与自动上锁**：支持 48 位恢复密钥保护、一键解锁/锁定、空闲或定时自动上锁，以及安全断开后台索引占用后再上锁。
+- **独立 VHDX 加密盘工作台**：内置自包含 BitLocker VHDX 驱动脚本引擎（首次运行自动释放至用户应用数据目录），无需额外下载外部工具包。
+- **完整生命周期管理**：提供 6 个管理页签（状态总览、解锁、维护、恢复密钥、运行检查、创建/移除），支持 48 位恢复密钥保护、一键解锁/锁定、倒计时自动上锁、扩容、整份备份及目录移入/取出。
+- **安全无打扰锁定**：支持在落锁前安全释放占用并断开索引后再卸载虚拟盘，保护数据完整性。
+
+<p align="center">
+  <img src="assets/screenshot-vault.png" alt="Alight 私密保险库 BitLocker VHDX 工作台截图" width="740" />
+  <br />
+  <sub><em>输入 <code>pv</code> 打开私密保险库工作台：直观查看加密盘挂载状态、容量占用、自动锁定倒计时与一键操作</em></sub>
+</p>
 
 ### 7. 可选外部工具集成（默认关闭）
-- 支持按需桥接本地桌面工具 **Arke**（文件搜索）、**Tools3000**（待办/全文检索）与 **Argus**（系统/进程只读速查）。
+- 支持按需桥接本地桌面工具 **Arke**（高性能文件检索与工作区目录秒跳）、**Tools3000**（待办清单、文件与文档全文检索）与 **Argus**（系统概览与进程只读速查）。
 - 三项联动 **默认全部关闭**，平时零常驻进程与内存开销；未安装对应工具时不会打扰普通用户，可在设置中心按需开启。
 
 ### 8. 原生桌面质感与极致内存治理
@@ -65,10 +89,22 @@
 - **双待机内存策略**：按任务管理器同口径的 `PrivateWorkingSetSize` 统计独占物理内存；开启 **省电自动回收** 模式后，闲置自动销毁 WebView2 主窗，常驻宿主进程仅约 **4 MB**。
 - **桌面细节打磨**：按显示器指纹独立记忆窗口拖拽位置、每次呼出自动恢复预设中/英文输入法状态、二级页面通用 `Backspace` 返回与 `Esc` 逐级收起。
 
+<p align="center">
+  <img src="assets/screenshot-themes.png" alt="Alight 深色 Acrylic 与浅色毛玻璃双主题对比" width="760" />
+  <br />
+  <sub><em>深色曜石 Acrylic（左）与浅色雾面毛玻璃（右）双主题同步对比，左下角实时显示独占物理内存口径</em></sub>
+</p>
+
 ### 9. 备份迁移、极简引导与自动更新
-- **`.alightpack` 配置备份与迁移**：支持导出/还原完整配置、常用置顶与快捷命令快照，**兼容导入旧版 `.kitepack` 备份**，默认保护跨机本地路径与开机自启开关不被误覆盖；支持从旧版目录无损迁移配置与脚本。
-- **极简 1 屏首次引导**：初次启动通过单屏引导快速配置全局热键、外观主题与可选模块（如私密保险库），不设繁琐向导。
-- **GitHub Releases 自动更新**：内置新版本检测与静默/被动安装包升级，并支持配置自定义下载镜像加速前缀。
+- **极简 1 屏首次引导**：初次启动通过单屏面板完成外观主题、全局热键、Clash 客户端自动探测、**私密保险库开关与新建/关联 `.vhdx`** 及可选桥接开关，老用户从旧版迁移自动跳过不打扰。
+- **`.alightpack` 配置备份与迁移**：支持导出/还原完整配置、常用置顶与快捷命令快照，**兼容导入旧版 `.kitepack` 备份**，默认保护跨机本地路径与开机自启开关不被误覆盖。
+- **GitHub Releases 自动更新**：内置每日静默检查、设置页手动检查与可选下载镜像加速前缀。
+
+<p align="center">
+  <img src="assets/screenshot-onboarding.png" alt="Alight 首次使用单屏快速引导截图" width="760" />
+  <br />
+  <sub><em>单屏首次使用引导：一页完成外观与热键、Clash 客户端探测、私密保险库初始化/关联与可选外部工具开关</em></sub>
+</p>
 
 ---
 
@@ -87,40 +123,67 @@ Get-FileHash .\Alight_0.2.0_x64-setup.exe -Algorithm SHA256
 
 ---
 
-## 开源依赖、功能借鉴与协议致谢
+## 致谢、功能借鉴与开源协议说明
 
-### 核心开源依赖
+Alight 得以成型，离不开以下优秀产品、开源项目、外部生态工具及公开数据服务的启发与支持，在此谨向各位作者与社区致以诚挚感谢：
 
-| 组件 / 库 | 用途 | 开源协议 |
+### 1. 功能灵感与同类启动器致谢
+
+| 项目 | 许可协议 | 借鉴与启发点 |
 | :--- | :--- | :--- |
-| [Tauri v2](https://tauri.app/) | 桌面应用外壳、窗口管理、系统托盘与自动更新框架 | `Apache-2.0` / `MIT` |
-| [React](https://react.dev/) | 前端界面组件渲染 | `MIT` |
-| [Tailwind CSS](https://tailwindcss.com/) | 原子化样式与主题适配 | `MIT` |
-| [pinyin-pro](https://github.com/zh-lx/pinyin-pro) | 中文应用名称拼音与首字母检索 | `MIT` |
-| [windows-rs](https://github.com/microsoft/windows-rs) | Win32 API 绑定（热键、DWM 材质、内存统计、IME、HUD） | `Apache-2.0` / `MIT` |
-| [serde](https://serde.rs/) / `serde_json` | 配置与 IPC 数据序列化 | `Apache-2.0` / `MIT` |
-| [base64](https://github.com/marshallpierce/rust-base64) / [png](https://github.com/image-rs/image-png) | 图标与快照数据处理 | `MIT` / `Apache-2.0` |
+| [Raycast](https://www.raycast.com/) | 商业闭源 | 简洁的命令面板视觉层次、纯键盘操作流、浮层比例滑块与二级抽屉交互理念 |
+| [Keypirinha](https://keypirinha.com/) | 闭源免费 | Windows 极致低内存与快速启动哲学、空查询态高频入口思路 |
+| [Listary](https://www.listary.com/) | 商业闭源 | Windows 轻量高效检索体验与空查询态快捷衔接 |
+| [ueli](https://github.com/oliverschwendener/ueli) | `MIT` | 模块化桌面启动器架构与可扩展模块组织参考 |
+| [Kite](https://github.com/kite-official/kite) | `MIT` | 常用项置顶（Pin）交互思路参考（亦是促使本项目从 Kite 更名为 Alight 以避免重名的优秀 Rust 启动器） |
+| [Flow Launcher](https://github.com/Flow-Launcher/Flow.Launcher) | `MIT` | 命令前缀路由与 `.` 命令行交互理念参考 |
 
-### 代理客户端生态兼容说明
+### 2. 可选外部桌面工具桥接致谢
 
-Alight 对以下开源项目/客户端提供运行状态查询、代理开关或分流规则联动支持：**仅通过本地命名管道（Named Pipe）或本地 HTTP Controller API 进行接口交互，未复制、修改或静态链接上述项目的任何源代码**。
+Alight 对以下三款优秀的 Windows 原生工具提供 **可选按需桥接（默认全部关闭）**，**仅通过外部 CLI / stdio / MCP 接口联动，未复制、修改或静态链接其任何源代码**：
 
-| 项目 | 交互方式 | 原项目开源协议 |
+| 项目 | 开源协议 | 联动说明 |
 | :--- | :--- | :--- |
-| [Mihomo (Clash.Meta)](https://github.com/MetaCubeX/mihomo) | 本地 RESTful Controller HTTP API / Named Pipe | `GPL-3.0` |
-| [Clash Party (Mihomo Party)](https://github.com/mihomo-party-org/clash-party) | 本地配置目录探测、覆写脚本与命名管道接口 | `GPL-3.0` |
-| [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) | 本地配置目录探测与外部控制接口 | `GPL-3.0` |
-| [Clash Nyanpasu](https://github.com/libnyanpasu/clash-nyanpasu) | 兼容 Mihomo Controller 通用接口 | `GPL-3.0` |
-| [FlClash](https://github.com/chen08209/FlClash) | 兼容 Mihomo Controller 通用接口 | `GPL-3.0` |
+| [Arke](https://github.com/Koimsurai/Arke) | `AGPL-3.0` | Rust + GPUI 高性能现代文件管理器，可选桥接文件检索与当前工作区目录秒跳 |
+| [Tools3000](https://github.com/yuan278501381/Tools3000) | `GPL-3.0` | C++20 / Rust 纯原生全能桌面效率套件，可选桥接待办工作流、文件与文档全文检索 |
+| [Argus](https://github.com/Ray-lea/Argus) | `AGPL-3.0` | Rust + GPUI Kit 现代 Windows 任务管理器，可选桥接系统概览与进程只读速查 |
 
-### 交互理念借鉴与公开数据源
+### 3. 代理客户端、内核与覆写脚本致谢
 
-- **交互与产品理念致敬**：
-  - [Raycast](https://www.raycast.com/)（商业闭源产品）—— 简洁的命令面板键盘流与抽屉交互灵感
-  - [Keypirinha](https://keypirinha.com/)（闭源免费软件）—— Windows 极致低内存与快速启动哲学
-  - [Listary](https://www.listary.com/)（商业闭源产品）—— Windows 高效检索与系统轻量衔接体验
-  - [ueli](https://github.com/oliverschwendener/ueli)（`MIT` 开源）—— 模块化桌面启动器架构参考
-- **实时汇率公开接口**：`open.er-api.com` / `frankfurter.dev` / `jsdelivr-fx`（本地 12 小时缓存，仅在触发汇率换算时按需请求）。
+Alight 对以下开源项目提供运行状态查询、系统代理 / TUN 总开关或分流规则联动：**仅通过本地命名管道（Named Pipe）、本地 HTTP External Controller API 与用户本地覆写脚本协作，未复制、修改或静态链接上述项目的任何源代码**：
+
+| 项目 | 开源协议 | 交互方式 |
+| :--- | :--- | :--- |
+| [Mihomo (Clash.Meta)](https://github.com/MetaCubeX/mihomo) | `GPL-3.0` | 本地 RESTful Controller HTTP API / Named Pipe |
+| [Clash Party (Mihomo Party)](https://github.com/mihomo-party-org/clash-party) | `GPL-3.0` | 本地配置目录探测、覆写脚本与命名管道接口 |
+| [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) | `GPL-3.0` | 本地配置目录探测与外部控制接口 |
+| [Clash Nyanpasu](https://github.com/libnyanpasu/clash-nyanpasu) | `GPL-3.0` | 兼容 Mihomo Controller 通用接口 |
+| [FlClash](https://github.com/chen08209/FlClash) | `GPL-3.0` | 兼容 Mihomo Controller 通用接口 |
+| [Adsryen/clash-override](https://github.com/Adsryen/clash-override) | `MIT` | Clash Verge / Clash Party 等系列软件的 JS 覆写配置脚本参考与协作生态（支持在线生成） |
+
+### 4. 公开汇率数据源与开源数据项目致谢
+
+Alight 的实时汇率功能按以下顺序回退请求，结果在本地缓存 **12 小时**，离线自动回退至内置参考值：
+
+| 项目 / 服务 | 协议 / 性质 | 说明 |
+| :--- | :--- | :--- |
+| [ExchangeRate-API](https://www.exchangerate-api.com/) | 免费公开接口 | `open.er-api.com` 主汇率数据源 |
+| [Frankfurter](https://github.com/lineofflight/frankfurter) | `MIT` | 基于欧洲央行数据的开源汇率 API 备用源 |
+| [fawazahmed0/exchange-api](https://github.com/fawazahmed0/exchange-api) | `CC0-1.0` | jsDelivr CDN 托管的开源多币种汇率数据备用源 |
+
+### 5. 核心开源框架与依赖
+
+| 组件 / 库 | 开源协议 | 用途 |
+| :--- | :--- | :--- |
+| [Tauri v2](https://tauri.app/) | `Apache-2.0` / `MIT` | 桌面应用外壳、窗口管理、系统托盘与构建工具链 |
+| [tauri-plugin-updater](https://github.com/tauri-apps/plugins-workspace) / `tauri-plugin-process` | `Apache-2.0` / `MIT` | Ed25519 签名校验自动更新与重启应用 |
+| [tauri-action](https://github.com/tauri-apps/tauri-action) | `Apache-2.0` / `MIT` | GitHub Actions 自动编译与 Release 发布 |
+| [React](https://react.dev/) | `MIT` | 前端界面组件渲染 |
+| [Tailwind CSS](https://tailwindcss.com/) | `MIT` | 原子化样式与主题适配 |
+| [pinyin-pro](https://github.com/zh-lx/pinyin-pro) | `MIT` | 中文应用名称拼音全拼与首字母检索 |
+| [windows-rs](https://github.com/microsoft/windows-rs) / `webview2-com` | `Apache-2.0` / `MIT` | Win32 API 绑定（热键、DWM 材质、内存统计、IME、HUD、系统代理与 WebView2 控制） |
+| [serde](https://serde.rs/) / `serde_json` | `Apache-2.0` / `MIT` | 配置与 IPC 数据序列化 |
+| [base64](https://github.com/marshallpierce/rust-base64) / [png](https://github.com/image-rs/image-png) | `MIT` / `Apache-2.0` | 图标与快照数据处理 |
 
 ---
 
