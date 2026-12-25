@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+*.log
+*.lnk
+*-setup.exe
+*.sig
+*.key
+.env*
+HANDOFF*.md
+.DS_Store
+Thumbs.db

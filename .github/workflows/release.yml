@@ -1,0 +1,113 @@
+name: Release Alight
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: Run frontend tests
+        run: pnpm test
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # -----------------------------------------------------------------------
+      # [Reserved] SignPath Foundation Free Open-Source Code Signing Integration
+      # Once SignPath Foundation approves this repository:
+      # 1. Build unsigned bundle first (`pnpm tauri build --no-bundle` or `pnpm tauri build`),
+      #    or sign the NSIS installer & alight.exe before creating the GitHub Release.
+      # 2. Configure GitHub Secrets (`SIGNPATH_API_TOKEN`, etc.) and uncomment below:
+      #
+      # - name: Submit artifacts to SignPath for code signing
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: '<SIGNPATH_ORG_ID>'
+      #     project-slug: 'alight'
+      #     signing-policy-slug: 'release-signing'
+      #     artifact-configuration-slug: 'windows-installer'
+      #     github-artifact-name: 'unsigned-bundle'
+      #     wait-for-completion: true
+      #     output-artifact-directory: 'src-tauri/target/release/bundle/nsis'
+      # -----------------------------------------------------------------------
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Alight v__VERSION__
+          releaseBody: |
+            ## Alight v__VERSION__
+
+            ### 安装与安全校验说明
+            - 当前安装包尚未购置商业 Authenticode 证书，首次运行可能触发 Windows SmartScreen 拦截或部分安全软件提示，请核对下方 SHA256 校验和确认文件完整且来自本仓库官方构建：
+              ```powershell
+              Get-FileHash .\Alight___VERSION___x64-setup.exe -Algorithm SHA256
+              ```
+            - 请对照本 Release 附件中的 `SHA256SUMS.txt` 进行核验。
+            - 完整更新记录见 [CHANGELOG.md](https://github.com/lj331/alight/blob/main/CHANGELOG.md)。
+          releaseDraft: false
+          prerelease: false
+
+      - name: Generate SHA256SUMS.txt and upload to Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pkg = Get-Content -Raw -Path "package.json" | ConvertFrom-Json
+          $tag = "v$($pkg.version)"
+          $bundleDir = "src-tauri/target/release/bundle/nsis"
+          $files = Get-ChildItem -Path $bundleDir -File | Where-Object { $_.Extension -in ".exe", ".sig" }
+          if (-not $files) {
+            throw "No NSIS artifacts found in $bundleDir"
+          }
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $sumsPath = "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllLines($sumsPath, $lines, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content $sumsPath
+          gh release upload $tag $sumsPath --clobber

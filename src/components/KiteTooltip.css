@@ -1,0 +1,37 @@
+.kite-tooltip {
+  position: fixed;
+  z-index: 95;
+  max-width: min(440px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(16, 20, 29, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #f3f6fa;
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-all;
+  pointer-events: none;
+  animation: kiteTipIn 0.12s ease-out;
+}
+
+.kite-tooltip.is-above {
+  transform: translateY(-100%);
+}
+
+html[data-theme="light"] .kite-tooltip {
+  background: rgba(255, 255, 255, 0.97);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #111827;
+}
+
+@keyframes kiteTipIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
