@@ -1261,9 +1261,13 @@ export const SettingsApp: React.FC = () => {
           </div>
         </header>
 
-        <OverlayScrollbar viewportRef={mainBodyViewportRef}>
-          <div className="set-body">{renderPage()}</div>
-        </OverlayScrollbar>
+        {isWelcomePage ? (
+          <div className="set-body-welcome">{renderPage()}</div>
+        ) : (
+          <OverlayScrollbar viewportRef={mainBodyViewportRef}>
+            <div className="set-body">{renderPage()}</div>
+          </OverlayScrollbar>
+        )}
       </main>
 
       <ConfirmModal

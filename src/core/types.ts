@@ -36,6 +36,7 @@ export interface CoreGeneralSettings {
   updateCheckAuto: boolean;
   updateMirrorPrefix: string;
   lastUpdateCheckAt?: number | null;
+  dismissedUpdateVersion?: string | null;
 }
 
 export interface UpdateCheckResult {
@@ -388,6 +389,7 @@ export interface ClashStatePayload {
   overridePath: string;
   workConfigPath: string;
   overrideExists: boolean;
+  overrideHasAnchors?: boolean;
   workConfigExists: boolean;
   pipeName: string | null;
   coreRunning: boolean;
@@ -395,6 +397,28 @@ export interface ClashStatePayload {
   dnsGuardOk: boolean;
   rules: ClashRuleEntry[];
   proxyGroups: string[];
+}
+
+export interface ClashOverrideOptions {
+  regionGroups: boolean;
+  filterHighRatio: boolean;
+  ratioLimit: number;
+  serviceGroups: boolean;
+  adBlock: boolean;
+  dnsGuard: boolean;
+  sniffer: boolean;
+  overwriteExisting?: boolean;
+}
+
+export interface ClashInitOverrideResult {
+  ok: boolean;
+  overridePath: string;
+  registered: boolean;
+  reloaded: boolean;
+  needsRestart: boolean;
+  preservedRuleCount: number;
+  message: string;
+  state: ClashStatePayload;
 }
 
 export type ClashClientKind =

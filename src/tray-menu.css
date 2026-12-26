@@ -86,6 +86,19 @@ body,
   flex-shrink: 0;
 }
 
+.tray-update-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
 .tray-item.is-danger:hover,
 .tray-item.is-danger.is-active {
   background: rgba(248, 113, 113, 0.14);
@@ -143,6 +156,12 @@ html[data-theme="light"] .tray-item-icon {
 
 html[data-theme="light"] .tray-item-hint {
   color: #6b7280;
+}
+
+html[data-theme="light"] .tray-update-badge {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.36);
+  color: #0369a1;
 }
 
 html[data-theme="light"] .tray-item.is-danger:hover,

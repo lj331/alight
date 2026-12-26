@@ -10,6 +10,7 @@ interface TrayMenuInfo {
   memoryMb: number;
   isDark?: boolean;
   themeMode?: string;
+  availableUpdateVersion?: string | null;
 }
 
 const ICONS = {
@@ -56,7 +57,7 @@ if (root) {
       <div class="tray-sep" role="separator"></div>
       <div class="tray-info" aria-disabled="true">
         <span class="tray-item-icon">${ICONS.version}</span>
-        <span class="tray-item-label" id="tray-version-text">版本：0.2.0</span>
+        <span class="tray-item-label" id="tray-version-text">版本：0.2.1</span>
       </div>
       <div class="tray-info" aria-disabled="true">
         <span class="tray-item-icon">${ICONS.memory}</span>
@@ -65,6 +66,7 @@ if (root) {
       <button type="button" class="tray-item" role="menuitem" data-action="diagnostics">
         <span class="tray-item-icon">${ICONS.diagnostics}</span>
         <span class="tray-item-label">诊断与关于</span>
+        <span class="tray-update-badge" id="tray-update-badge" hidden></span>
       </button>
       <div class="tray-sep" role="separator"></div>
       <button type="button" class="tray-item" role="menuitem" data-action="preferences">
@@ -82,6 +84,7 @@ if (root) {
   const hotkeyHintEl = document.getElementById("tray-hotkey-hint");
   const versionTextEl = document.getElementById("tray-version-text");
   const memoryTextEl = document.getElementById("tray-memory-text");
+  const updateBadgeEl = document.getElementById("tray-update-badge");
   const items = Array.from(root.querySelectorAll<HTMLButtonElement>(".tray-item"));
 
   let activeIndex = -1;
@@ -106,6 +109,19 @@ if (root) {
     }
     if (memoryTextEl && typeof info.memoryMb === "number" && Number.isFinite(info.memoryMb)) {
       memoryTextEl.textContent = `当前内存：${Math.round(info.memoryMb)} MB`;
+    }
+    if (updateBadgeEl) {
+      const ver =
+        typeof info.availableUpdateVersion === "string"
+          ? info.availableUpdateVersion.trim()
+          : "";
+      if (ver) {
+        updateBadgeEl.textContent = `新版 v${ver}`;
+        updateBadgeEl.hidden = false;
+      } else {
+        updateBadgeEl.textContent = "";
+        updateBadgeEl.hidden = true;
+      }
     }
     if (typeof info.themeMode === "string" && info.themeMode.trim()) {
       currentThemeMode = info.themeMode.trim();

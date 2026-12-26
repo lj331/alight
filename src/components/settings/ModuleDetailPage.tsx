@@ -8,6 +8,8 @@ import type {
   AppShortcutEntry,
   BridgeStatus,
   BridgesStatus,
+  ClashInitOverrideResult,
+  ClashStatePayload,
   CommandDecl,
   LauncherModule,
   RunPresetEntry,
@@ -34,6 +36,7 @@ import {
   SCRIPT_MODE_LABEL,
 } from "../../modules/sharedSettings";
 import type { IndexedApp } from "../../types/command";
+import { ClashOverrideSetupPanel } from "../ClashOverrideSetupPanel";
 import { ModuleIcon } from "../ModuleIcon";
 import { OverlayScrollbar } from "../OverlayScrollbar";
 import { KiteSelect } from "../KiteSelect";
@@ -310,6 +313,9 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
   const moduleEnabled = modEntry?.enabled ?? mod.manifest.defaultEnabled;
   const config = modEntry?.config ?? {};
 
+  const [clashState, setClashState] = useState<ClashStatePayload | null>(null);
+  const [showClashScriptSetup, setShowClashScriptSetup] = useState(false);
+
   useEffect(() => {
     setShowAddEngine(false);
     setEngPrefix("");
@@ -323,6 +329,14 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
     setPresetShell("powershell");
     setPresetMode("output");
     setConnectorInput("");
+    setShowClashScriptSetup(false);
+    if (modId === "mod-clash-rules") {
+      invoke<ClashStatePayload>("clash_get_state")
+        .then((st) => setClashState(st))
+        .catch(() => {});
+    } else {
+      setClashState(null);
+    }
   }, [modId]);
 
   const bridgeStatus: BridgeStatus | null =
@@ -2105,34 +2119,81 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
             )}
 
             {modId === "mod-clash-rules" && (
-              <div className="card-row">
-                <div className="row-lead">
-                  <div className="row-text">
-                    <div className="row-title">代理生效控制</div>
-                    <div className="row-sub">
-                      手动刷新分流规则或重启代理让新配置生效
+              <>
+                <div className="card-row">
+                  <div className="row-lead">
+                    <div className="row-text">
+                      <div className="row-title">分流扩展脚本</div>
+                      <div className="row-sub">
+                        {clashState?.overrideExists && clashState?.overrideHasAnchors
+                          ? `已就绪（${clashState.rules.length} 条自定义规则），可查看功能说明或重新配置`
+                          : "尚未初始化兼容的分流脚本，点击右侧按钮按需勾选功能并一键生成"}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div style={{ display: "flex", gap: "8px" }}>
                   <button
                     type="button"
                     className="ctrl-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleClashCoreAction("reload")}
+                    onClick={() => setShowClashScriptSetup((v) => !v)}
                   >
-                    {busyAction === "clash_reload" ? "刷新中…" : "刷新规则"}
-                  </button>
-                  <button
-                    type="button"
-                    className="ctrl-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleClashCoreAction("restart")}
-                  >
-                    {busyAction === "clash_restart" ? "重启中…" : "重启代理"}
+                    {showClashScriptSetup
+                      ? "收起"
+                      : clashState?.overrideExists && clashState?.overrideHasAnchors
+                      ? "重新配置"
+                      : "一键初始化"}
                   </button>
                 </div>
-              </div>
+
+                {showClashScriptSetup && (
+                  <div className="card-row-stack">
+                    <ClashOverrideSetupPanel
+                      clashState={clashState}
+                      compact
+                      onInitialized={(res: ClashInitOverrideResult) => {
+                        setClashState(res.state);
+                        setShowClashScriptSetup(false);
+                        onShowToast(
+                          res.needsRestart
+                            ? "脚本已生成（请在 Clash 客户端重启生效）"
+                            : "分流扩展脚本已就绪",
+                          res.needsRestart ? "warn" : "ok"
+                        );
+                      }}
+                      onError={(msg) => onShowToast(msg, "warn")}
+                      onCancel={() => setShowClashScriptSetup(false)}
+                    />
+                  </div>
+                )}
+
+                <div className="card-row">
+                  <div className="row-lead">
+                    <div className="row-text">
+                      <div className="row-title">代理生效控制</div>
+                      <div className="row-sub">
+                        手动刷新分流规则或重启代理让新配置生效
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      className="ctrl-btn"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleClashCoreAction("reload")}
+                    >
+                      {busyAction === "clash_reload" ? "刷新中…" : "刷新规则"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ctrl-btn"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleClashCoreAction("restart")}
+                    >
+                      {busyAction === "clash_restart" ? "重启中…" : "重启代理"}
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         )}

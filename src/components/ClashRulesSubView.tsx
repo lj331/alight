@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  ClashInitOverrideResult,
   ClashMutationResult,
   ClashReloadResult,
   ClashRuleEntry,
@@ -11,6 +12,7 @@ import type {
 } from "../core/types";
 import { isImeComposing } from "../core/keyboard";
 import { parseQuickRuleInput } from "../modules/clash-rules";
+import { ClashOverrideSetupPanel } from "./ClashOverrideSetupPanel";
 import { ModuleIcon } from "./ModuleIcon";
 import { OverlayScrollbar } from "./OverlayScrollbar";
 import { KiteSelect } from "./KiteSelect";
@@ -49,7 +51,7 @@ const PROXY_MODES = [
 ] as const;
 
 function formatChannelLabel(channel?: string): string {
-  if (channel === "pipe") return "管道";
+  if (channel === "pipe") return "本地通道";
   if (channel === "http") return "HTTP";
   return "未连接";
 }
@@ -81,6 +83,7 @@ export const ClashRulesSubView: React.FC<ClashRulesSubViewProps> = ({
   const [showProcPicker, setShowProcPicker] = useState(false);
   const [procList, setProcList] = useState<string[]>([]);
   const [procFilter, setProcFilter] = useState("");
+  const [showOverrideSetup, setShowOverrideSetup] = useState(false);
 
   const mountedRef = useRef(true);
   const bodyViewportRef = useRef<HTMLDivElement | null>(null);
@@ -405,8 +408,27 @@ export const ClashRulesSubView: React.FC<ClashRulesSubViewProps> = ({
 
   const coreOnline = runtimeStatus?.coreRunning ?? state?.coreRunning ?? false;
   const rulesSupported = runtimeStatus ? runtimeStatus.rulesSupported : true;
+  const overrideReady = Boolean(
+    state?.overrideExists && (state.overrideHasAnchors ?? true)
+  );
   const currentMode = (runtimeStatus?.proxyMode || "").toLowerCase();
   const clientDisplayName = runtimeStatus?.clientName || "未检测到 Clash 客户端";
+
+  const handleOverrideInitialized = useCallback(
+    (res: ClashInitOverrideResult) => {
+      setState(res.state);
+      setShowOverrideSetup(false);
+      setNotice({
+        kind: res.needsRestart ? "warn" : "ok",
+        text: res.message,
+      });
+      onShowToast(
+        res.needsRestart ? "脚本已生成（请在客户端重启生效）" : "分流扩展脚本已就绪",
+        res.needsRestart
+      );
+    },
+    [onShowToast]
+  );
 
   return (
     <div className="subview-shell">
@@ -425,16 +447,24 @@ export const ClashRulesSubView: React.FC<ClashRulesSubViewProps> = ({
         <span className={`sv-pill ${coreOnline ? "is-ok" : "is-warn"}`}>
           {coreOnline ? "代理运行中" : "代理未运行"}
         </span>
-        {rulesSupported && state && (
-          <span className={`sv-pill ${state.dnsGuardOk ? "is-ok" : "is-warn"}`}>
-            {state.dnsGuardOk ? "DNS 正常" : "DNS 异常"}
-          </span>
+        {rulesSupported && overrideReady && state?.dnsGuardOk && (
+          <span className="sv-pill is-ok">DNS 保护</span>
         )}
         <div className="subview-spacer" />
+        {rulesSupported && overrideReady && (
+          <button
+            type="button"
+            className="btn-mini"
+            disabled={busy || loading}
+            onClick={() => setShowOverrideSetup((v) => !v)}
+          >
+            {showOverrideSetup ? "收起脚本设置" : "扩展脚本"}
+          </button>
+        )}
         <button
           type="button"
           className="btn-mini"
-          disabled={busy || loading || !rulesSupported}
+          disabled={busy || loading || !rulesSupported || !overrideReady}
           onClick={() => void handleReload("reload")}
         >
           刷新规则
@@ -474,9 +504,9 @@ export const ClashRulesSubView: React.FC<ClashRulesSubViewProps> = ({
                 <span className={`sv-pill ${coreOnline ? "is-ok" : "is-warn"}`}>
                   {coreOnline
                     ? runtimeStatus?.coreVersion
-                      ? `内核在线 · ${runtimeStatus.coreVersion}`
-                      : "内核在线"
-                    : "内核离线"}
+                      ? `服务在线 · ${runtimeStatus.coreVersion}`
+                      : "服务在线"
+                    : "服务离线"}
                 </span>
                 <span className="sv-pill">
                   通道：{formatChannelLabel(runtimeStatus?.controllerChannel)}
@@ -612,11 +642,24 @@ export const ClashRulesSubView: React.FC<ClashRulesSubViewProps> = ({
 
           {runtimeStatus && !runtimeStatus.rulesSupported && (
             <div className="sv-banner is-info">
-              当前客户端（{clientDisplayName}）为二级通用控制适配，暂不支持自动修改覆写脚本，总开关、系统代理、TUN 与模式切换可正常使用。
+              当前客户端（{clientDisplayName}）暂不支持自动写入分流规则，代理总开关、系统代理、TUN 与模式切换均可正常使用。
             </div>
           )}
 
-          {(!runtimeStatus || runtimeStatus.rulesSupported) && (
+          {(!runtimeStatus || runtimeStatus.rulesSupported) &&
+            state &&
+            (!overrideReady || showOverrideSetup) && (
+              <ClashOverrideSetupPanel
+                clashState={state}
+                clientName={clientDisplayName}
+                compact
+                onInitialized={handleOverrideInitialized}
+                onError={(msg) => setNotice({ kind: "error", text: msg })}
+                onCancel={overrideReady ? () => setShowOverrideSetup(false) : undefined}
+              />
+            )}
+
+          {(!runtimeStatus || runtimeStatus.rulesSupported) && overrideReady && (
           <>
           <div className="sv-card sv-stack">
             <div className="sv-input-row">

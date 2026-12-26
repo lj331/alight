@@ -2188,3 +2188,296 @@ html[data-theme="light"] .kite-range {
     rgba(15, 23, 42, 0.16) 100%
   );
 }
+
+/* Non-forced Update Banner (main launcher) */
+.update-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(56, 189, 248, 0.11);
+  border-top: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.update-banner-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #38bdf8);
+  box-shadow: 0 0 8px var(--accent, #38bdf8);
+  flex-shrink: 0;
+}
+
+.update-banner-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.update-banner-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.update-banner-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.update-banner-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.update-banner-btn.is-primary {
+  background: var(--accent, #38bdf8);
+  border-color: transparent;
+  color: #07131e;
+  font-weight: 600;
+}
+
+.update-banner-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.update-banner-btn.is-muted {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.update-banner-btn.is-muted:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="light"] .update-banner {
+  background: rgba(2, 132, 199, 0.08);
+  border-top-color: rgba(2, 132, 199, 0.22);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .update-banner-btn {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.85);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .update-banner-btn:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .update-banner-btn.is-primary {
+  background: var(--accent, #0284c7);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+html[data-theme="light"] .update-banner-btn.is-muted {
+  background: transparent;
+  border-color: transparent;
+  color: #475569;
+}
+
+/* Clash Override Script Setup Panel */
+.co-setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.co-setup-panel.is-compact {
+  padding: 12px;
+  gap: 9px;
+}
+
+.co-setup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.co-setup-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary, var(--text));
+}
+
+.co-setup-sub {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary, var(--text-2));
+}
+
+.co-path-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  min-width: 0;
+}
+
+.co-path-label {
+  color: var(--text-muted, var(--text-3));
+  flex-shrink: 0;
+}
+
+.co-path-val {
+  color: var(--text-secondary, var(--text-2));
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.co-feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.co-feature-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.co-feature-item.is-required {
+  border-color: rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.co-feature-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.co-req-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+
+.co-feature-desc {
+  padding-left: 24px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted, var(--text-3));
+}
+
+.co-sub-option {
+  padding-left: 24px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.co-ratio-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary, var(--text-2));
+}
+
+.co-ratio-input {
+  width: 44px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.26);
+  color: var(--text-primary, var(--text));
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+  user-select: text;
+}
+
+.co-ratio-input:focus {
+  border-color: var(--accent, #38bdf8);
+}
+
+.co-ratio-input:disabled {
+  opacity: 0.45;
+}
+
+.co-setup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+html[data-theme="light"] .co-setup-panel {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.8);
+}
+
+html[data-theme="light"] .co-path-bar {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .co-feature-item {
+  border-color: rgba(15, 23, 42, 0.08);
+  background: rgba(248, 250, 252, 0.9);
+}
+
+html[data-theme="light"] .co-feature-item.is-required {
+  border-color: rgba(2, 132, 199, 0.28);
+  background: rgba(14, 165, 233, 0.07);
+}
+
+html[data-theme="light"] .co-req-badge {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+}
+
+html[data-theme="light"] .co-ratio-input {
+  border-color: rgba(15, 23, 42, 0.16);
+  background: #ffffff;
+  color: #0f172a;
+}

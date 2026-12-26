@@ -23,12 +23,14 @@ pub fn build_tray_menu_info(app: &AppHandle) -> Value {
         .unwrap_or_else(|| ("Alt+Space".to_string(), "system".to_string()));
     let memory_mb = stats::get_process_memory_mb();
     let is_dark = window::current_effective_is_dark(app);
+    let available_update_version = crate::updater::get_available_update_for_tray(app);
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "toggleHotkey": toggle_hotkey,
         "memoryMb": memory_mb,
         "isDark": is_dark,
-        "themeMode": theme_mode
+        "themeMode": theme_mode,
+        "availableUpdateVersion": available_update_version
     })
 }
 

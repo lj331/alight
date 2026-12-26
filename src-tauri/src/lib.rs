@@ -21,8 +21,8 @@ use backup::{
 };
 use bridges::{BridgesStatus, ScriptCommandEntry, ScriptRunResult, ShellStreamState, Tools3000SearchState};
 use clash::{
-    ClashMutationResult, ClashReloadResult, ClashRuntimeStatus, ClashStatePayload,
-    ClashToggleResult,
+    ClashInitOverrideResult, ClashMutationResult, ClashOverrideOptions, ClashReloadResult,
+    ClashRuntimeStatus, ClashStatePayload, ClashToggleResult,
 };
 use fx::{FxRatesPayload, FxState};
 use hotkey::HotkeyManager;
@@ -188,6 +188,10 @@ fn update_core_general(
     next.core.general.show_empty_state_dashboard = general.show_empty_state_dashboard;
     next.core.general.update_check_auto = general.update_check_auto;
     next.core.general.update_mirror_prefix = general.update_mirror_prefix.trim().to_string();
+    next.core.general.dismissed_update_version = general
+        .dismissed_update_version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     settings::save_settings(&app, &next)?;
 
@@ -1408,6 +1412,16 @@ fn vault_open_drive(letter: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn clash_init_override(
+    app: AppHandle,
+    options: ClashOverrideOptions,
+) -> Result<ClashInitOverrideResult, String> {
+    tauri::async_runtime::spawn_blocking(move || clash::clash_init_override(&app, options))
+        .await
+        .map_err(|e| format!("初始化 Clash 扩展脚本异常：{e}"))?
+}
+
+#[tauri::command]
 async fn clash_get_state(app: AppHandle) -> Result<ClashStatePayload, String> {
     tauri::async_runtime::spawn_blocking(move || clash::clash_get_state(&app))
         .await
@@ -1664,8 +1678,8 @@ pub fn run() {
                 });
             }
 
-            // Daily silent update check (never blocks startup)
-            updater::spawn_silent_update_check(handle.clone());
+            // Check for updates after startup and periodically while online (non-forced)
+            updater::spawn_update_monitor(handle.clone());
 
             Ok(())
         })
@@ -1764,6 +1778,7 @@ pub fn run() {
             vault_attach_existing,
             vault_inspect_vhdx_size,
             pick_local_vhdx,
+            clash_init_override,
             clash_get_state,
             clash_add_rule,
             clash_remove_rule,

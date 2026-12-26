@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   AppEntry,
   CalcHistoryItem,
@@ -18,6 +19,7 @@ import type {
   ResultRowModel,
   ScriptCommandEntry,
   SubViewRequest,
+  UpdateCheckResult,
   ViewStackEntry,
 } from "./core/types";
 import {
@@ -39,13 +41,18 @@ import {
   getFxRates,
   getPinnedItems,
   getSettings,
+  getUpdateStatus,
+  installAppUpdate,
   refreshFxRates,
   showHud as showNativeHud,
   subscribeAppUsageUpdated,
   subscribeFxRatesUpdated,
   subscribePinsUpdated,
   subscribeSettingsUpdated,
+  subscribeUpdateAvailable,
+  subscribeUpdateProgress,
   togglePinItem,
+  updateCoreGeneral,
 } from "./core/settingsStore";
 import { ALL_MODULES } from "./modules";
 import {
@@ -133,6 +140,12 @@ export const App: React.FC = () => {
   const [isVisible, setIsVisible] = useState(false);
   const [shownTick, setShownTick] = useState(0);
   const [toast, setToast] = useState<{ text: string; warn?: boolean } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{
+    downloaded: number;
+    total?: number | null;
+  } | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -511,6 +524,12 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
 
+    getUpdateStatus()
+      .then((st) => {
+        if (st) setUpdateStatus(st);
+      })
+      .catch(() => {});
+
     invoke<BridgesStatus>("detect_bridges_status")
       .then((bs) => {
         bridgesStatusRef.current = bs;
@@ -638,6 +657,12 @@ export const App: React.FC = () => {
       subscribeFxRatesUpdated((rates) => {
         fxRatesRef.current = rates;
         setFxRates(rates);
+      }),
+      subscribeUpdateAvailable((res) => {
+        setUpdateStatus(res);
+      }),
+      subscribeUpdateProgress((p) => {
+        setUpdateProgress(p);
       }),
       subscribeSettingsUpdated(({ settings: nextSettings }) => {
         settingsRef.current = nextSettings;
@@ -1665,6 +1690,51 @@ export const App: React.FC = () => {
 
   const isSolid = settings.core.appearance.material === "solid";
   const isMica = settings.core.appearance.material === "mica";
+  const showUpdateBanner = Boolean(
+    currentView.type === "root" &&
+      updateStatus?.hasUpdate &&
+      updateStatus.latestVersion &&
+      updateStatus.latestVersion !== settings.core.general.dismissedUpdateVersion
+  );
+
+  const handleBannerInstallUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateProgress({ downloaded: 0, total: null });
+    try {
+      await installAppUpdate();
+      showHud("更新已安装，正在重启 Alight…", "success");
+      await relaunch();
+    } catch (err) {
+      showToast(
+        `更新失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+        4200
+      );
+    } finally {
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  }, [installingUpdate, showHud, showToast]);
+
+  const handleBannerDismissUpdate = useCallback(async () => {
+    const ver = updateStatus?.latestVersion;
+    if (!ver) return;
+    try {
+      const next = await updateCoreGeneral({
+        ...settingsRef.current.core.general,
+        dismissedUpdateVersion: ver,
+      });
+      settingsRef.current = next;
+      setSettings(next);
+    } catch {
+      // ignore persistence error
+    }
+  }, [updateStatus?.latestVersion]);
+
+  const handleBannerViewUpdate = useCallback(() => {
+    invoke("open_settings_window", { tab: "core:diagnostics" }).catch(() => {});
+  }, []);
 
   return (
     <div
@@ -1784,6 +1854,56 @@ export const App: React.FC = () => {
             </div>
           </OverlayScrollbar>
         </>
+      )}
+
+      {showUpdateBanner && updateStatus?.latestVersion && (
+        <div
+          className="update-banner"
+          role="status"
+          aria-live="polite"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          <span className="update-banner-dot" aria-hidden="true" />
+          <span className="update-banner-text tabular-nums">
+            {installingUpdate
+              ? updateProgress?.total
+                ? `正在下载 v${updateStatus.latestVersion}（${Math.min(
+                    100,
+                    Math.round((updateProgress.downloaded / updateProgress.total) * 100)
+                  )}%）`
+                : `正在下载并安装 v${updateStatus.latestVersion}…`
+              : `发现新版本 v${updateStatus.latestVersion}`}
+          </span>
+          <div className="update-banner-actions">
+            <button
+              type="button"
+              className="update-banner-btn is-primary"
+              disabled={installingUpdate}
+              onClick={() => void handleBannerInstallUpdate()}
+            >
+              {installingUpdate ? "更新中…" : "立即更新"}
+            </button>
+            <button
+              type="button"
+              className="update-banner-btn"
+              disabled={installingUpdate}
+              onClick={handleBannerViewUpdate}
+            >
+              查看详情
+            </button>
+            <button
+              type="button"
+              className="update-banner-btn is-muted"
+              disabled={installingUpdate}
+              onClick={() => void handleBannerDismissUpdate()}
+            >
+              暂不更新
+            </button>
+          </div>
+        </div>
       )}
 
       <FooterBar

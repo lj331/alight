@@ -70,6 +70,8 @@ pub struct CoreGeneralSettings {
     pub update_mirror_prefix: String,
     #[serde(default)]
     pub last_update_check_at: Option<u64>,
+    #[serde(default)]
+    pub dismissed_update_version: Option<String>,
 }
 
 impl Default for CoreGeneralSettings {
@@ -89,6 +91,7 @@ impl Default for CoreGeneralSettings {
             update_check_auto: true,
             update_mirror_prefix: String::new(),
             last_update_check_at: None,
+            dismissed_update_version: None,
         }
     }
 }

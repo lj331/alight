@@ -68,6 +68,7 @@ pub struct ClashStatePayload {
     pub override_path: String,
     pub work_config_path: String,
     pub override_exists: bool,
+    pub override_has_anchors: bool,
     pub work_config_exists: bool,
     pub pipe_name: Option<String>,
     pub core_running: bool,
@@ -75,6 +76,33 @@ pub struct ClashStatePayload {
     pub dns_guard_ok: bool,
     pub rules: Vec<ClashRuleEntry>,
     pub proxy_groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashOverrideOptions {
+    pub region_groups: bool,
+    pub filter_high_ratio: bool,
+    pub ratio_limit: f64,
+    pub service_groups: bool,
+    pub ad_block: bool,
+    pub dns_guard: bool,
+    pub sniffer: bool,
+    #[serde(default)]
+    pub overwrite_existing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashInitOverrideResult {
+    pub ok: bool,
+    pub override_path: String,
+    pub registered: bool,
+    pub reloaded: bool,
+    pub needs_restart: bool,
+    pub preserved_rule_count: usize,
+    pub message: String,
+    pub state: ClashStatePayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -634,6 +662,7 @@ fn resolve_clash_paths_for_client(client_kind: &str, configured_override: &str) 
     (fallback, work_config_path)
 }
 
+#[allow(dead_code)]
 pub fn resolve_clash_paths(configured_override: &str) -> (PathBuf, PathBuf) {
     resolve_clash_paths_for_client("clash-party", configured_override)
 }
@@ -2571,11 +2600,14 @@ pub fn clash_get_state(app: &AppHandle) -> ClashStatePayload {
     let override_exists = override_path.is_file();
     let work_config_exists = work_config_path.is_file();
 
-    let (dns_guard_ok, rules) = if override_exists {
+    let (override_has_anchors, dns_guard_ok, rules) = if override_exists {
         let js = fs::read_to_string(&override_path).unwrap_or_default();
-        parse_custom_rules(strip_utf8_bom(&js))
+        let clean = strip_utf8_bom(&js);
+        let has_anchors = has_rule_anchor(clean);
+        let (dns_ok, parsed) = parse_custom_rules(clean);
+        (has_anchors, dns_ok, parsed)
     } else {
-        (false, Vec::new())
+        (false, false, Vec::new())
     };
 
     let (endpoints, _) = resolve_controller_endpoints(&client_kind, &cfg);
@@ -2597,6 +2629,7 @@ pub fn clash_get_state(app: &AppHandle) -> ClashStatePayload {
         override_path: override_path.to_string_lossy().to_string(),
         work_config_path: work_config_path.to_string_lossy().to_string(),
         override_exists,
+        override_has_anchors,
         work_config_exists,
         pipe_name,
         core_running,
@@ -2605,6 +2638,454 @@ pub fn clash_get_state(app: &AppHandle) -> ClashStatePayload {
         rules,
         proxy_groups: live_groups,
     }
+}
+
+/// Generate a self-contained Mihomo / Clash JavaScript override script
+/// combining Alight custom rule anchors with optional region grouping,
+/// ratio filtering, service routing, ad blocking, DNS guard, and sniffer.
+pub fn generate_clash_override_js(
+    opts: &ClashOverrideOptions,
+    preserved_rules: &[ClashRuleEntry],
+) -> String {
+    let safe_ratio = if opts.ratio_limit.is_finite() && opts.ratio_limit >= 1.0 && opts.ratio_limit <= 100.0 {
+        opts.ratio_limit
+    } else {
+        5.0
+    };
+    let ratio_str = if (safe_ratio.fract()).abs() < f64::EPSILON {
+        format!("{}", safe_ratio as i64)
+    } else {
+        format!("{safe_ratio:.1}")
+    };
+
+    let mut web_lines = Vec::new();
+    let mut proc_lines = Vec::new();
+    for rule in preserved_rules {
+        let entry = format!(
+            "  ['{}', '{}', '{}'],",
+            escape_js_single(&rule.rule_type),
+            escape_js_single(&rule.target),
+            escape_js_single(&rule.proxy)
+        );
+        if rule.rule_type.starts_with("PROCESS-") || rule.section == "process" {
+            proc_lines.push(entry);
+        } else {
+            web_lines.push(entry);
+        }
+    }
+
+    let web_block = if web_lines.is_empty() {
+        "  // 在此添加网站或 IP 分流规则（推荐在 Alight 中自动管理）".to_string()
+    } else {
+        web_lines.join("\n")
+    };
+    let proc_block = if proc_lines.is_empty() {
+        "  // 在此添加程序进程分流规则（TUN 模式下生效）".to_string()
+    } else {
+        proc_lines.join("\n")
+    };
+
+    let mut out = String::new();
+    out.push_str(
+        "// Alight 分流扩展脚本\n\
+// 由 Alight 根据所选功能自动生成；请保留 @alight-rules-* 标记行以便快速增删规则。\n\n\
+const CUSTOM_RULES = [\n\
+  // @alight-rules-web-start\n",
+    );
+    out.push_str(&web_block);
+    out.push_str(
+        "\n  // @alight-rules-web-end\n\n\
+  // @alight-rules-process-start\n",
+    );
+    out.push_str(&proc_block);
+    out.push_str("\n  // @alight-rules-process-end\n];\n\n");
+
+    if opts.region_groups {
+        out.push_str(&format!(
+            "const ENABLE_RATIO_FILTER = {};\n\
+const RATIO_LIMIT = {};\n\
+const RATIO_REGEX = /(?:^|[\\s_\\-|(\\[【])(\\d+(?:\\.\\d+)?)\\s*(?:x|✕|✖|⨉|倍)(?:率)?(?:$|[\\s_\\-|)\\]】])|(?:倍率|[xX✕✖⨉])\\s*(\\d+(?:\\.\\d+)?)/i;\n\
+const URL_TEST_CONFIG = {{\n\
+  type: 'url-test',\n\
+  url: 'https://www.gstatic.com/generate_204',\n\
+  interval: 300,\n\
+  tolerance: 50,\n\
+}};\n\
+const REGION_GROUPS = [\n\
+  ['香港', /香港|🇭🇰|\\bHK\\b|Hong\\s*Kong|HongKong/i],\n\
+  ['台湾', /台湾|台北|高雄|🇹🇼|\\bTW\\b|Taiwan|Taipei/i],\n\
+  ['日本', /日本|东京|大阪|🇯🇵|\\bJP\\b|Japan|Tokyo|Osaka/i],\n\
+  ['新加坡', /新加坡|狮城|🇸🇬|\\bSG\\b|Singapore/i],\n\
+  ['韩国', /韩国|首尔|🇰🇷|\\bKR\\b|Korea|Seoul/i],\n\
+  ['美国', /美国|洛杉矶|硅谷|西雅图|圣何塞|纽约|🇺🇸|\\bUS\\b|USA|United\\s*States|America/i],\n\
+  ['英国', /英国|伦敦|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|London|United\\s*Kingdom/i],\n\
+  ['德国', /德国|法兰克福|🇩🇪|\\bDE\\b|Germany|Frankfurt/i],\n\
+  ['法国', /法国|巴黎|🇫🇷|\\bFR\\b|France|Paris/i],\n\
+  ['荷兰', /荷兰|阿姆斯特丹|🇳🇱|\\bNL\\b|Netherlands|Amsterdam/i],\n\
+  ['加拿大', /加拿大|多伦多|温哥华|🇨🇦|\\bCA\\b|Canada|Toronto|Vancouver/i],\n\
+  ['澳大利亚', /澳大利亚|澳洲|悉尼|🇦🇺|\\bAU\\b|Australia|Sydney/i],\n\
+  ['马来西亚', /马来西亚|大马|吉隆坡|🇲🇾|\\bMY\\b|Malaysia/i],\n\
+  ['土耳其', /土耳其|伊斯坦布尔|🇹🇷|\\bTR\\b|Turkey|Istanbul/i],\n\
+  ['印度', /印度|孟买|🇮🇳|\\bIN\\b|India|Mumbai/i],\n\
+];\n\n\
+function extractNodeRatio(name) {{\n\
+  const m = String(name || '').match(RATIO_REGEX);\n\
+  if (!m) return 1;\n\
+  const val = parseFloat(m[1] || m[2] || '1');\n\
+  return Number.isFinite(val) && val > 0 ? val : 1;\n\
+}}\n\n",
+            if opts.filter_high_ratio { "true" } else { "false" },
+            ratio_str
+        ));
+    }
+
+    out.push_str("function main(config) {\n");
+    out.push_str("  if (!config || typeof config !== 'object') return config;\n");
+
+    if opts.dns_guard {
+        out.push_str(
+            "\n  // 1. DNS 兼容保护（真实域名解析 + 关闭 IPv6）\n\
+  if (!config.dns || typeof config.dns !== 'object') config.dns = {};\n\
+  config.dns.enable = true;\n\
+  config.dns['enhanced-mode'] = 'redir-host';\n\
+  config.dns.ipv6 = false;\n\
+  if (!Array.isArray(config.dns['default-nameserver']) || !config.dns['default-nameserver'].length) {\n\
+    config.dns['default-nameserver'] = ['223.5.5.5', '119.29.29.29'];\n\
+  }\n\
+  if (!Array.isArray(config.dns.nameserver) || !config.dns.nameserver.length) {\n\
+    config.dns.nameserver = ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'];\n\
+  }\n",
+        );
+    }
+
+    if opts.sniffer {
+        out.push_str(
+            "\n  // 2. 域名嗅探增强（提升 TUN 模式下按域名分流准确度）\n\
+  if (!config.sniffer || typeof config.sniffer !== 'object') {\n\
+    config.sniffer = {\n\
+      enable: true,\n\
+      'force-dns-mapping': true,\n\
+      'parse-pure-ip': true,\n\
+      'override-destination': false,\n\
+      sniff: {\n\
+        HTTP: { ports: [80, '8080-8880'], 'override-destination': true },\n\
+        TLS: { ports: [443, 8443] },\n\
+        QUIC: { ports: [443, 8443] },\n\
+      },\n\
+      'skip-domain': ['Mijia Cloud', '+.push.apple.com', '+.local'],\n\
+    };\n\
+  } else {\n\
+    config.sniffer.enable = true;\n\
+  }\n",
+        );
+    }
+
+    if opts.region_groups {
+        out.push_str(
+            "\n  // 3. 智能地区分组与自动测速组\n\
+  const proxyNames = (config.proxies || []).map((p) => p && p.name).filter(Boolean);\n\
+  if (!Array.isArray(config['proxy-groups'])) config['proxy-groups'] = [];\n\
+  const existingGroupNames = new Set(config['proxy-groups'].map((g) => g && g.name).filter(Boolean));\n\
+  const createdRegionNames = [];\n\
+  for (const [gname, matcher] of REGION_GROUPS) {\n\
+    const matched = proxyNames.filter((n) => matcher.test(n));\n\
+    if (!matched.length) continue;\n\
+    const lowRatio = ENABLE_RATIO_FILTER ? matched.filter((n) => extractNodeRatio(n) <= RATIO_LIMIT) : matched;\n\
+    const members = lowRatio.length ? lowRatio : matched;\n\
+    const autoName = `${gname}-自动`;\n\
+    if (!existingGroupNames.has(autoName)) {\n\
+      config['proxy-groups'].push({ name: autoName, ...URL_TEST_CONFIG, proxies: members });\n\
+      existingGroupNames.add(autoName);\n\
+    }\n\
+    if (!existingGroupNames.has(gname)) {\n\
+      config['proxy-groups'].push({ name: gname, type: 'select', proxies: [autoName, ...members] });\n\
+      existingGroupNames.add(gname);\n\
+    }\n\
+    createdRegionNames.push(gname);\n\
+  }\n",
+        );
+    } else {
+        out.push_str(
+            "\n  if (!Array.isArray(config['proxy-groups'])) config['proxy-groups'] = [];\n\
+  const existingGroupNames = new Set(config['proxy-groups'].map((g) => g && g.name).filter(Boolean));\n\
+  const createdRegionNames = [];\n",
+        );
+    }
+
+    if opts.service_groups || opts.ad_block {
+        out.push_str(
+            "  const primaryOutbound = config['proxy-groups'].find((g) => g && g.type === 'select' && !createdRegionNames.includes(g.name));\n\
+  const fallbackCandidates = [...(primaryOutbound ? [primaryOutbound.name] : []), ...createdRegionNames, 'DIRECT'];\n\
+  const uniqueFallbacks = [...new Set(fallbackCandidates)];\n",
+        );
+    }
+
+    let mut extra_rules: Vec<&str> = Vec::new();
+    if opts.ad_block {
+        out.push_str(
+            "\n  // 4. 广告拦截策略组\n\
+  if (!existingGroupNames.has('广告拦截')) {\n\
+    config['proxy-groups'].push({ name: '广告拦截', type: 'select', proxies: ['REJECT', 'DIRECT'] });\n\
+    existingGroupNames.add('广告拦截');\n\
+  }\n",
+        );
+        extra_rules.push("'GEOSITE,category-ads-all,广告拦截'");
+    }
+
+    if opts.service_groups {
+        out.push_str(
+            "\n  // 5. 常用服务智能分流策略组\n\
+  for (const svcName of ['AI 服务', '流媒体', '海外常用', '游戏平台']) {\n\
+    if (!existingGroupNames.has(svcName)) {\n\
+      config['proxy-groups'].push({ name: svcName, type: 'select', proxies: uniqueFallbacks });\n\
+      existingGroupNames.add(svcName);\n\
+    }\n\
+  }\n",
+        );
+        extra_rules.extend([
+            "'GEOSITE,openai,AI 服务'",
+            "'GEOSITE,anthropic,AI 服务'",
+            "'GEOSITE,category-ai-!cn,AI 服务'",
+            "'GEOSITE,youtube,流媒体'",
+            "'GEOSITE,netflix,流媒体'",
+            "'GEOSITE,disney,流媒体'",
+            "'GEOSITE,spotify,流媒体'",
+            "'GEOSITE,google,海外常用'",
+            "'GEOSITE,github,海外常用'",
+            "'GEOSITE,telegram,海外常用'",
+            "'GEOSITE,category-games,游戏平台'",
+        ]);
+    }
+
+    if !extra_rules.is_empty() {
+        out.push_str(&format!(
+            "\n  const presetRules = [\n    {},\n  ];\n",
+            extra_rules.join(",\n    ")
+        ));
+    }
+
+    out.push_str(
+        "\n  // 必选核心：将自定义规则置于所有规则最前（优先级最高）\n\
+  if (!Array.isArray(config.rules)) config.rules = [];\n\
+  const customRuleStrings = CUSTOM_RULES\n\
+    .map(([type, host, proxy]) => `${type},${host},${proxy}`)\n\
+    .filter((rule) => !config.rules.includes(rule));\n",
+    );
+
+    if !extra_rules.is_empty() {
+        out.push_str(
+            "  const extraRuleStrings = presetRules.filter((rule) => !config.rules.includes(rule));\n\
+  config.rules.unshift(...customRuleStrings, ...extraRuleStrings);\n",
+        );
+    } else {
+        out.push_str("  config.rules.unshift(...customRuleStrings);\n");
+    }
+
+    out.push_str("\n  return config;\n}\n");
+    out
+}
+
+/// Safely register or enable a local JS override item inside Clash Party's `override.yaml`
+/// while preserving any existing top-level blocks such as `+dns:`.
+pub fn register_override_in_clash_party_yaml(
+    override_yaml_path: &Path,
+    id: &str,
+    name: &str,
+) -> Result<bool, String> {
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+
+    if !override_yaml_path.is_file() {
+        if let Some(parent) = override_yaml_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        }
+        let content = format!(
+            "items:\n  - id: {id}\n    name: {name}\n    type: local\n    ext: js\n    global: true\n    updated: {ts_ms}\n"
+        );
+        crate::util::atomic_write_str(override_yaml_path, &content)
+            .map_err(|e| format!("写入扩展配置索引失败：{e}"))?;
+        return Ok(true);
+    }
+
+    let raw = fs::read_to_string(override_yaml_path)
+        .map_err(|e| format!("读取扩展配置索引失败：{e}"))?;
+    let clean = strip_utf8_bom(&raw);
+    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
+
+    // Backup existing override.yaml before modifying
+    let _ = fs::copy(override_yaml_path, override_yaml_path.with_extension("yaml.bak"));
+
+    let mut lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+
+    // If item id already exists, just make sure global: true
+    let target_marker = format!("id: {id}");
+    if let Some(id_idx) = lines.iter().position(|l| l.trim() == target_marker || l.trim() == format!("- {target_marker}")) {
+        let mut changed = false;
+        let mut i = id_idx + 1;
+        let mut found_global = false;
+        while i < lines.len() {
+            let trimmed = lines[i].trim();
+            if trimmed.starts_with("- ") || (!lines[i].is_empty() && !lines[i].starts_with(' ')) {
+                break;
+            }
+            if trimmed.starts_with("global:") {
+                found_global = true;
+                if !trimmed.ends_with("true") {
+                    lines[i] = "    global: true".to_string();
+                    changed = true;
+                }
+            } else if trimmed.starts_with("updated:") {
+                lines[i] = format!("    updated: {ts_ms}");
+                changed = true;
+            }
+            i += 1;
+        }
+        if !found_global {
+            lines.insert(id_idx + 1, "    global: true".to_string());
+            changed = true;
+        }
+        if changed {
+            let mut out = lines.join(eol);
+            out.push_str(eol);
+            crate::util::atomic_write_str(override_yaml_path, &out)
+                .map_err(|e| format!("更新扩展配置索引失败：{e}"))?;
+        }
+        return Ok(changed);
+    }
+
+    let entry = format!(
+        "  - id: {id}{eol}    name: {name}{eol}    type: local{eol}    ext: js{eol}    global: true{eol}    updated: {ts_ms}"
+    );
+    if let Some(items_idx) = lines.iter().position(|l| l.trim_start().starts_with("items:")) {
+        let rest = lines[items_idx].trim().strip_prefix("items:").unwrap_or("").trim();
+        if rest == "[]" {
+            lines[items_idx] = "items:".to_string();
+        }
+        lines.insert(items_idx + 1, entry);
+    } else {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("items:".to_string());
+        lines.push(entry);
+    }
+
+    let mut out = lines.join(eol);
+    out.push_str(eol);
+    crate::util::atomic_write_str(override_yaml_path, &out)
+        .map_err(|e| format!("更新扩展配置索引失败：{e}"))?;
+    Ok(true)
+}
+
+pub fn clash_init_override(
+    app: &AppHandle,
+    options: ClashOverrideOptions,
+) -> Result<ClashInitOverrideResult, String> {
+    let raw_cfg = clash_config_from_app(app);
+    let cfg = parse_module_clash_config(&raw_cfg);
+    let running_procs = snapshot_running_processes();
+    let detected = detect_all_clients(&running_procs);
+    let (client_kind, client_name, _, _, rules_supported) = select_active_client(&cfg, &detected);
+
+    if !rules_supported {
+        return Err(format!(
+            "当前客户端（{client_name}）暂不支持自动初始化分流扩展脚本。"
+        ));
+    }
+
+    let (current_override, _) = resolve_clash_paths_for_client(&client_kind, &cfg.override_path);
+    let appdata = appdata_dir();
+
+    // Determine target path: reuse existing anchored override if present,
+    // otherwise create a dedicated Alight override file for Clash Party or Script.js for Verge Rev.
+    let target_path = if current_override.is_file() {
+        let existing_js = fs::read_to_string(&current_override).unwrap_or_default();
+        if has_rule_anchor(strip_utf8_bom(&existing_js)) {
+            current_override.clone()
+        } else if !options.overwrite_existing {
+            return Err(format!(
+                "CONFIRM_OVERWRITE:检测到已有扩展脚本（{}），未包含 Alight 规则标记。确认覆盖吗？（原文件会自动备份为 .js.bak）",
+                current_override.display()
+            ));
+        } else {
+            current_override.clone()
+        }
+    } else if client_kind == "clash-party" {
+        appdata.join("mihomo-party").join("override").join("alight-override.js")
+    } else {
+        appdata
+            .join("io.github.clash-verge-rev.clash-verge-rev")
+            .join("profiles")
+            .join("Script.js")
+    };
+
+    let mut preserved_rules = Vec::new();
+    if target_path.is_file() {
+        if let Ok(existing) = fs::read_to_string(&target_path) {
+            let clean = strip_utf8_bom(&existing);
+            if has_rule_anchor(clean) {
+                let (_, rules) = parse_custom_rules(clean);
+                preserved_rules = rules;
+            }
+        }
+        let bak_path = target_path.with_extension("js.bak");
+        let _ = fs::copy(&target_path, &bak_path);
+    }
+
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建脚本目录失败：{e}"))?;
+    }
+
+    let script_content = generate_clash_override_js(&options, &preserved_rules);
+    crate::util::atomic_write_str(&target_path, &script_content)
+        .map_err(|e| format!("写入分流扩展脚本失败：{e}"))?;
+
+    let mut registered = false;
+    if client_kind == "clash-party" {
+        let stem = target_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("alight-override");
+        let override_yaml = appdata.join("mihomo-party").join("override.yaml");
+        if register_override_in_clash_party_yaml(&override_yaml, stem, "Alight 分流扩展")? {
+            registered = true;
+        }
+    }
+
+    let mut reloaded = false;
+    let needs_restart = true;
+    if let Ok(r) = clash_reload_core(app, "reload") {
+        reloaded = r.ok;
+    }
+
+    let preserved_rule_count = preserved_rules.len();
+    let message = if preserved_rule_count > 0 {
+        format!(
+            "已重新生成分流扩展脚本并保留 {preserved_rule_count} 条已有规则；请在 {client_name} 中点一次「重启内核」或重新加载订阅让新分组生效。"
+        )
+    } else if client_kind == "clash-party" {
+        format!(
+            "已生成并全局启用 Alight 分流扩展脚本！请在 {client_name} 中点一次「重启内核」让新脚本生效。"
+        )
+    } else {
+        format!(
+            "已生成 Alight 分流扩展脚本！请在 {client_name} 的全局扩展脚本中确认启用并重新加载配置。"
+        )
+    };
+
+    let state = clash_get_state(app);
+    Ok(ClashInitOverrideResult {
+        ok: true,
+        override_path: target_path.to_string_lossy().to_string(),
+        registered,
+        reloaded,
+        needs_restart,
+        preserved_rule_count,
+        message,
+        state,
+    })
 }
 
 pub fn clash_reload_core(app: &AppHandle, mode: &str) -> Result<ClashReloadResult, String> {
@@ -3164,5 +3645,101 @@ items:
                 enable_tun: true,
             }
         );
+    }
+
+    #[test]
+    fn generate_clash_override_js_honors_optional_features_and_preserves_rules() {
+        let preserved = vec![
+            ClashRuleEntry {
+                rule_type: "DOMAIN-SUFFIX".into(),
+                target: "openai.com".into(),
+                proxy: "美国".into(),
+                section: "web".into(),
+            },
+            ClashRuleEntry {
+                rule_type: "PROCESS-NAME".into(),
+                target: "Code.exe".into(),
+                proxy: "DIRECT".into(),
+                section: "process".into(),
+            },
+        ];
+
+        let full_opts = ClashOverrideOptions {
+            region_groups: true,
+            filter_high_ratio: true,
+            ratio_limit: 3.5,
+            service_groups: true,
+            ad_block: true,
+            dns_guard: true,
+            sniffer: true,
+            overwrite_existing: false,
+        };
+        let full_js = generate_clash_override_js(&full_opts, &preserved);
+        assert!(has_rule_anchor(&full_js));
+        assert!(full_js.contains("RATIO_LIMIT = 3.5"));
+        assert!(full_js.contains("ENABLE_RATIO_FILTER = true"));
+        assert!(full_js.contains("enhanced-mode'] = 'redir-host'"));
+        assert!(full_js.contains("config.sniffer"));
+        assert!(full_js.contains("广告拦截"));
+        assert!(full_js.contains("AI 服务"));
+        assert!(!full_js.contains("BosLife"));
+        assert!(!full_js.contains("DSH"));
+        let (dns_ok, parsed) = parse_custom_rules(&full_js);
+        assert!(dns_ok);
+        assert_eq!(parsed.len(), 2);
+
+        let minimal_opts = ClashOverrideOptions {
+            region_groups: false,
+            filter_high_ratio: false,
+            ratio_limit: 5.0,
+            service_groups: false,
+            ad_block: false,
+            dns_guard: false,
+            sniffer: false,
+            overwrite_existing: false,
+        };
+        let min_js = generate_clash_override_js(&minimal_opts, &[]);
+        assert!(has_rule_anchor(&min_js));
+        assert!(!min_js.contains("REGION_GROUPS"));
+        assert!(!min_js.contains("config.sniffer"));
+        assert!(!min_js.contains("广告拦截"));
+        assert!(!min_js.contains("AI 服务"));
+        assert!(!min_js.contains("redir-host"));
+    }
+
+    #[test]
+    fn register_override_in_clash_party_yaml_preserves_dns_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "alight-clash-yaml-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let yaml_path = dir.join("override.yaml");
+        let initial = "+dns:\n  fake-ip-filter:\n    - +.gov.cn\nitems:\n  - id: existing1\n    name: Old\n    type: local\n    ext: js\n    global: false\n";
+        fs::write(&yaml_path, initial).unwrap();
+
+        let changed = register_override_in_clash_party_yaml(
+            &yaml_path,
+            "alight-override",
+            "Alight 分流扩展",
+        )
+        .unwrap();
+        assert!(changed);
+        let updated = fs::read_to_string(&yaml_path).unwrap();
+        assert!(updated.contains("+dns:"));
+        assert!(updated.contains("+.gov.cn"));
+        assert!(updated.contains("id: alight-override"));
+        assert!(updated.contains("id: existing1"));
+
+        // Re-running keeps it idempotent and doesn't duplicate the entry
+        let _ = register_override_in_clash_party_yaml(
+            &yaml_path,
+            "alight-override",
+            "Alight 分流扩展",
+        )
+        .unwrap();
+        let updated2 = fs::read_to_string(&yaml_path).unwrap();
+        assert_eq!(updated2.matches("id: alight-override").count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

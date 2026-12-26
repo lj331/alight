@@ -5,6 +5,8 @@ import type {
   AppSettings,
   AppUsageMap,
   BackupSnapshotEntry,
+  ClashInitOverrideResult,
+  ClashOverrideOptions,
   CommandScope,
   CoreAppearanceSettings,
   CoreBackupSettings,
@@ -46,6 +48,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       updateCheckAuto: true,
       updateMirrorPrefix: "",
       lastUpdateCheckAt: null,
+      dismissedUpdateVersion: null,
     },
     appearance: {
       themeMode: "system",
@@ -585,6 +588,12 @@ export function getUpdateStatus(): Promise<UpdateCheckResult | null> {
 
 export function installAppUpdate(): Promise<void> {
   return invoke<void>("install_app_update");
+}
+
+export function clashInitOverride(
+  options: ClashOverrideOptions
+): Promise<ClashInitOverrideResult> {
+  return invoke<ClashInitOverrideResult>("clash_init_override", { options });
 }
 
 export function subscribeUpdateAvailable(

@@ -1,3 +1,4 @@
+use crate::hud;
 use crate::logger;
 use crate::settings;
 use crate::SettingsState;
@@ -9,7 +10,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 const DEFAULT_ENDPOINT: &str =
     "https://github.com/lj331/alight/releases/latest/download/latest.json";
-const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+const STARTUP_CHECK_DELAY_SECS: u64 = 15;
+const ONLINE_POLL_INTERVAL_SECS: u64 = 2 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +28,7 @@ pub struct UpdateCheckResult {
 #[derive(Default)]
 pub struct UpdaterState {
     pub latest_status: RwLock<Option<UpdateCheckResult>>,
+    pub notified_version: RwLock<Option<String>>,
     pub op_busy: std::sync::atomic::AtomicBool,
 }
 
@@ -53,6 +56,24 @@ pub fn build_endpoint_url(mirror_prefix: &str) -> String {
     }
 }
 
+pub fn should_notify_update(
+    latest_ver: &str,
+    dismissed: Option<&str>,
+    last_notified: Option<&str>,
+) -> bool {
+    let ver = latest_ver.trim();
+    if ver.is_empty() {
+        return false;
+    }
+    if dismissed.map(str::trim) == Some(ver) {
+        return false;
+    }
+    if last_notified.map(str::trim) == Some(ver) {
+        return false;
+    }
+    true
+}
+
 fn mirror_prefix_from_app(app: &AppHandle) -> String {
     app.try_state::<SettingsState>()
         .and_then(|s| {
@@ -62,6 +83,26 @@ fn mirror_prefix_from_app(app: &AppHandle) -> String {
                 .map(|g| g.core.general.update_mirror_prefix.trim().to_string())
         })
         .unwrap_or_default()
+}
+
+fn auto_check_enabled(app: &AppHandle) -> bool {
+    app.try_state::<SettingsState>()
+        .and_then(|s| {
+            s.settings
+                .read()
+                .ok()
+                .map(|g| g.core.general.update_check_auto)
+        })
+        .unwrap_or(false)
+}
+
+pub fn dismissed_version_from_app(app: &AppHandle) -> Option<String> {
+    app.try_state::<SettingsState>().and_then(|s| {
+        s.settings
+            .read()
+            .ok()
+            .and_then(|g| g.core.general.dismissed_update_version.clone())
+    })
 }
 
 fn persist_last_check(app: &AppHandle, ts: u64) {
@@ -86,6 +127,22 @@ fn store_status(app: &AppHandle, status: &UpdateCheckResult) {
 pub fn get_cached_status(app: &AppHandle) -> Option<UpdateCheckResult> {
     app.try_state::<UpdaterState>()
         .and_then(|s| s.latest_status.read().ok().and_then(|g| g.clone()))
+}
+
+pub fn get_available_update_for_tray(app: &AppHandle) -> Option<String> {
+    let status = get_cached_status(app)?;
+    if !status.has_update {
+        return None;
+    }
+    let ver = status.latest_version?.trim().to_string();
+    if ver.is_empty() {
+        return None;
+    }
+    let dismissed = dismissed_version_from_app(app);
+    if dismissed.as_deref().map(str::trim) == Some(ver.as_str()) {
+        return None;
+    }
+    Some(ver)
 }
 
 pub async fn check_for_update(app: &AppHandle, silent: bool) -> UpdateCheckResult {
@@ -156,10 +213,11 @@ pub async fn check_for_update(app: &AppHandle, silent: bool) -> UpdateCheckResul
 
     match updater.check().await {
         Ok(Some(update)) => {
+            let ver = update.version.clone();
             let res = UpdateCheckResult {
                 has_update: true,
                 current_version: current,
-                latest_version: Some(update.version.clone()),
+                latest_version: Some(ver.clone()),
                 notes: update.body.clone(),
                 pub_date: update.date.map(|d| d.to_string()),
                 error: None,
@@ -168,10 +226,28 @@ pub async fn check_for_update(app: &AppHandle, silent: bool) -> UpdateCheckResul
             persist_last_check(app, checked_at);
             store_status(app, &res);
             let _ = app.emit("launcher://update-available", &res);
-            logger::info(
-                "updater",
-                &format!("new version available: {}", update.version),
-            );
+
+            if silent {
+                let dismissed = dismissed_version_from_app(app);
+                let mut should_hud = false;
+                if let Some(state) = app.try_state::<UpdaterState>() {
+                    if let Ok(mut notified) = state.notified_version.write() {
+                        if should_notify_update(&ver, dismissed.as_deref(), notified.as_deref()) {
+                            *notified = Some(ver.clone());
+                            should_hud = true;
+                        }
+                    }
+                }
+                if should_hud {
+                    hud::show(
+                        app,
+                        &format!("发现 Alight 新版本 v{ver}，可打开主搜索框或托盘查看更新"),
+                        hud::HudKind::Info,
+                    );
+                }
+            }
+
+            logger::info("updater", &format!("new version available: {ver}"));
             res
         }
         Ok(None) => {
@@ -278,34 +354,25 @@ pub async fn install_update(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub fn spawn_silent_update_check(app: AppHandle) {
-    let should_check = app
-        .try_state::<SettingsState>()
-        .and_then(|s| {
-            s.settings.read().ok().map(|g| {
-                if !g.core.general.update_check_auto {
-                    return false;
+/// Checks for updates shortly after startup (when auto-check is enabled)
+/// and continues polling periodically while the client remains online.
+/// Offline or transient network errors are ignored silently until the next tick.
+pub fn spawn_update_monitor(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("alight-update-monitor".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(STARTUP_CHECK_DELAY_SECS));
+            loop {
+                if auto_check_enabled(&app) {
+                    let handle = app.clone();
+                    let _ = tauri::async_runtime::block_on(async move {
+                        check_for_update(&handle, true).await
+                    });
                 }
-                let now = now_unix_secs();
-                g.core
-                    .general
-                    .last_update_check_at
-                    .map(|last| now.saturating_sub(last) >= AUTO_CHECK_INTERVAL_SECS)
-                    .unwrap_or(true)
-            })
+                std::thread::sleep(Duration::from_secs(ONLINE_POLL_INTERVAL_SECS));
+            }
         })
-        .unwrap_or(false);
-
-    if !should_check {
-        return;
-    }
-
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(15));
-        tauri::async_runtime::spawn(async move {
-            let _ = check_for_update(&app, true).await;
-        });
-    });
+        .ok();
 }
 
 #[cfg(test)]
@@ -325,5 +392,16 @@ mod tests {
             format!("https://ghproxy.net/{DEFAULT_ENDPOINT}")
         );
         assert_eq!(build_endpoint_url("invalid-prefix"), DEFAULT_ENDPOINT);
+    }
+
+    #[test]
+    fn should_notify_update_respects_dismissed_and_notified_versions() {
+        assert!(should_notify_update("0.2.2", None, None));
+        assert!(!should_notify_update("", None, None));
+        assert!(!should_notify_update("   ", None, None));
+        assert!(!should_notify_update("0.2.2", Some("0.2.2"), None));
+        assert!(should_notify_update("0.2.3", Some("0.2.2"), None));
+        assert!(!should_notify_update("0.2.2", None, Some("0.2.2")));
+        assert!(should_notify_update("0.2.3", None, Some("0.2.2")));
     }
 }

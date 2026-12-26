@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { APP_VERSION, CHANGELOG_ENTRIES, VERSION_RULE_HINT } from "../../core/changelog";
+import {
+  APP_VERSION,
+  CHANGELOG_CATEGORY_META,
+  CHANGELOG_ENTRIES,
+  PROJECT_GITHUB_URL,
+} from "../../core/changelog";
 import {
   checkAppUpdate,
   getUpdateStatus,
@@ -241,12 +246,53 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
     ? memoryMb.toFixed(1)
     : "--";
 
+  const handleOpenExternal = async (url: string) => {
+    try {
+      await invoke("open_url", { url });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      onShowToast(`打开链接失败：${msg}`, "warn");
+    }
+  };
+
   return (
     <div>
       <h1 className="page-heading">诊断与关于</h1>
       <p className="page-sub">
         Alight v{APP_VERSION} · Windows 轻量命令启动器
       </p>
+
+      <div className="group-label">
+        <span>关于与项目主页</span>
+      </div>
+      <div className="group-card">
+        <div className="card-row">
+          <div className="row-lead">
+            <div className="github-mark-tile" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
+              </svg>
+            </div>
+            <div className="row-text">
+              <div className="row-title">GitHub 项目主页</div>
+              <button
+                type="button"
+                className="github-url-link"
+                onClick={() => void handleOpenExternal(PROJECT_GITHUB_URL)}
+              >
+                {PROJECT_GITHUB_URL}
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="ctrl-btn"
+            onClick={() => void handleOpenExternal(PROJECT_GITHUB_URL)}
+          >
+            打开主页 ↗
+          </button>
+        </div>
+      </div>
 
       <div className="group-label">
         <span>软件更新</span>
@@ -267,7 +313,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
                   ? updateStatus.notes || "点击右侧按钮下载并自动安装更新"
                   : updateStatus
                   ? "当前已是最新版本"
-                  : "通过 GitHub Releases 自动检查并校验更新"}
+                  : "自动检测新版本并校验文件完整性"}
               </div>
             </div>
           </div>
@@ -300,15 +346,15 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
         <div className="card-row">
           <div className="row-lead">
             <div className="row-text">
-              <div className="row-title">启动时自动检查更新</div>
-              <div className="row-sub">每天最多静默检查一次，发现新版仅温和提醒</div>
+              <div className="row-title">自动检查新版本</div>
+              <div className="row-sub">打开软件及在线运行期间定期静默检查，发现新版仅作提醒，由你决定是否更新</div>
             </div>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={settings.core.general.updateCheckAuto !== false}
-            aria-label="启动时自动检查更新"
+            aria-label="自动检查新版本"
             className={`switch ${settings.core.general.updateCheckAuto !== false ? "on" : ""}`}
             onClick={() =>
               void onUpdateGeneral({
@@ -321,8 +367,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
 
         <div className="card-row-stack">
           <div className="row-text">
-            <div className="row-title">GitHub 加速镜像前缀（可选）</div>
-            <div className="row-sub">国内网络直连较慢时可填写，例如 https://ghproxy.net/，留空则直连 GitHub</div>
+            <div className="row-title">更新下载加速前缀（可选）</div>
+            <div className="row-sub">国内网络下载较慢时可填写，例如 https://ghproxy.net/，留空则使用默认线路</div>
           </div>
           <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
             <input
@@ -330,7 +376,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
               className="ctrl-text"
               style={{ flex: 1 }}
               value={mirrorDraft}
-              placeholder="留空直连 GitHub Releases"
+              placeholder="留空使用默认线路"
               onChange={(e) => setMirrorDraft(e.target.value)}
             />
             <button
@@ -616,18 +662,27 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
                 </span>
               </button>
               {isOpen && (
-                <ul className="changelog-list">
-                  {entry.items.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
+                <div className="changelog-groups">
+                  {entry.groups.map((group) => {
+                    const meta = CHANGELOG_CATEGORY_META[group.category];
+                    return (
+                      <div key={group.category} className="changelog-group">
+                        <span className={`changelog-cat-badge is-${meta.tone}`}>
+                          {meta.label}
+                        </span>
+                        <ul className="changelog-list">
+                          {group.items.map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           );
         })}
-        <div className="changelog-rule-foot">
-          版本规则：{VERSION_RULE_HINT}
-        </div>
       </div>
     </div>
   );

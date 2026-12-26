@@ -3,7 +3,12 @@ import {
   buildEmptyDashboardApps,
   sortAndTagPinnedAppRows,
 } from "../../modules/app-launcher";
-import { APP_VERSION, CHANGELOG_ENTRIES, VERSION_RULE_HINT } from "../changelog";
+import {
+  APP_VERSION,
+  CHANGELOG_CATEGORY_META,
+  CHANGELOG_ENTRIES,
+  PROJECT_GITHUB_URL,
+} from "../changelog";
 import { evaluateExpression } from "../calculator";
 import { buildAppIndex, searchIndexedApps } from "../search";
 import { buildFallbackWebSearch, parseWebPrefix } from "../webSearch";
@@ -1211,21 +1216,26 @@ describe("clash-rules helpers & quick routing", () => {
 });
 
 describe("versioning & changelog", () => {
-  it("updates APP_VERSION to 0.2.0 with complete plain-Chinese changelog entries", () => {
-    expect(APP_VERSION).toBe("0.2.0");
-    expect(VERSION_RULE_HINT.length).toBeGreaterThan(0);
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(6);
-    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.0");
+  it("updates APP_VERSION to 0.2.1 with categorized plain-Chinese changelog entries", () => {
+    expect(APP_VERSION).toBe("0.2.1");
+    expect(PROJECT_GITHUB_URL).toBe("https://github.com/lj331/alight");
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(7);
+    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.1");
 
-    const forbiddenJargon = /\b(Tauri|Cloak|BOM|WMI|UAC|IPC|settings\.json|vault\.json)\b/i;
+    const forbiddenJargon =
+      /\b(Tauri|Cloak|BOM|WMI|UAC|IPC|settings\.json|vault\.json)\b|版本规则|双层仓库|二次构建/i;
     for (const entry of CHANGELOG_ENTRIES) {
       expect(entry.date.trim().length).toBeGreaterThan(0);
       expect(entry.title.trim().length).toBeGreaterThan(0);
-      expect(entry.items.length).toBeGreaterThan(0);
+      expect(entry.groups.length).toBeGreaterThan(0);
       expect(entry.title).not.toMatch(forbiddenJargon);
-      for (const item of entry.items) {
-        expect(item.trim().length).toBeGreaterThan(0);
-        expect(item).not.toMatch(forbiddenJargon);
+      for (const group of entry.groups) {
+        expect(CHANGELOG_CATEGORY_META[group.category]).toBeDefined();
+        expect(group.items.length).toBeGreaterThan(0);
+        for (const item of group.items) {
+          expect(item.trim().length).toBeGreaterThan(0);
+          expect(item).not.toMatch(forbiddenJargon);
+        }
       }
     }
   });
