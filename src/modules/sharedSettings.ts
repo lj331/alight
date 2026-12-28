@@ -1,4 +1,24 @@
-import type { SettingsFieldSchema } from "../core/types";
+import type { DefaultInputMethod, SettingsFieldSchema } from "../core/types";
+
+export const DEFAULT_INPUT_METHOD_OPTIONS: Array<{
+  label: string;
+  value: DefaultInputMethod;
+}> = [
+  { label: "英文", value: "en" },
+  { label: "中文", value: "zh" },
+  { label: "关闭", value: "off" },
+];
+
+export const DEFAULT_INPUT_METHOD_LABEL: Record<DefaultInputMethod, string> = {
+  en: "英文",
+  zh: "中文",
+  off: "关闭",
+};
+
+export function normalizeDefaultInputMethod(value?: string): DefaultInputMethod {
+  if (value === "zh" || value === "off") return value;
+  return "en";
+}
 
 export const FILE_SEARCH_ENGINE_OPTIONS: Array<{
   label: string;

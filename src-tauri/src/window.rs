@@ -14,8 +14,10 @@ use tauri::{
     window::Color, AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::core::{GUID, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{
+    BOOL, HWND, LPARAM, LRESULT, POINT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
@@ -24,6 +26,10 @@ use windows::Win32::Graphics::Dwm::{
     DWM_BLURBEHIND,
 };
 use windows::Win32::Graphics::Gdi::HRGN;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE,
@@ -37,6 +43,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetAsyncKeyState, GetKeyboardLayout, SendInput, INPUT, INPUT_0,
     INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
+    TF_INPUTPROCESSORPROFILE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -908,11 +918,173 @@ fn find_webview_focus_hwnd(main_hwnd: HWND) -> HWND {
     }
 }
 
-fn query_ime_is_zh(ime_hwnd: HWND) -> (bool, usize, usize) {
-    const WM_IME_CONTROL: u32 = 0x0283;
-    const IMC_GETCONVERSIONMODE: usize = 0x0001;
-    const IMC_GETOPENSTATUS: usize = 0x0005;
-    const IME_CMODE_NATIVE: usize = 0x0001;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImeProfileKind {
+    MicrosoftBuiltIn,
+    ThirdPartyChinese,
+    NonChineseLayout,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImeProfileInfo {
+    kind: ImeProfileKind,
+    lang_id: usize,
+    label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImePassOutcome {
+    NoChangeNeeded,
+    Switched,
+    SwitchedViaConversionOpen1,
+    AbortedOrFailed,
+}
+
+const IME_CMODE_NATIVE: usize = 0x0001;
+const IME_CMODE_SYMBOL: usize = 0x0400;
+const WM_IME_CONTROL: u32 = 0x0283;
+const IMC_GETCONVERSIONMODE: usize = 0x0001;
+const IMC_SETCONVERSIONMODE: usize = 0x0002;
+const IMC_GETOPENSTATUS: usize = 0x0005;
+const IMC_SETOPENSTATUS: usize = 0x0006;
+
+const CLSID_MS_PINYIN: GUID = GUID::from_u128(0x81D4E9C9_1D3B_41BC_9E6C_4B40BF79E35E);
+const CLSID_MS_WUBI: GUID = GUID::from_u128(0x6A498709_E00B_4C45_A018_8F9E4081AE40);
+const CLSID_MS_BOPOMOFO: GUID = GUID::from_u128(0xB115690A_EA02_48D5_A231_E3578D2FDF80);
+const CLSID_MS_CHANGJIE: GUID = GUID::from_u128(0x531FDEBF_9B4C_4A43_A2AA_960E8FCDC732);
+const CLSID_WETYPE: GUID = GUID::from_u128(0xE2F76A22_0B3C_44FA_9894_4169A0A1B75A);
+const CLSID_SOGOU: GUID = GUID::from_u128(0xE7EA138E_69F8_11D7_A6EA_00065B844310);
+const CLSID_RIME: GUID = GUID::from_u128(0xA3F4CDED_B1E9_41EE_9CA6_7B4D0DE6CB0A);
+
+struct ComUninitGuard;
+
+impl Drop for ComUninitGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+fn query_active_tsf_clsid() -> Option<GUID> {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com_guard = if hr == S_OK || hr == S_FALSE {
+            Some(ComUninitGuard)
+        } else if hr == RPC_E_CHANGED_MODE {
+            None
+        } else {
+            return None;
+        };
+
+        let mgr: ITfInputProcessorProfileMgr =
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut profile = TF_INPUTPROCESSORPROFILE::default();
+        mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
+            .ok()?;
+        if profile.clsid == GUID::zeroed() {
+            None
+        } else {
+            Some(profile.clsid)
+        }
+    }
+}
+
+fn classify_ime_profile(hkl_raw: usize, tsf_clsid: Option<GUID>) -> ImeProfileInfo {
+    let lang_id = hkl_raw & 0xFFFF;
+    let primary_lang = lang_id & 0x03FF;
+    if primary_lang != 0x0004 {
+        return ImeProfileInfo {
+            kind: ImeProfileKind::NonChineseLayout,
+            lang_id,
+            label: format!("non-zh({lang_id:#x})"),
+        };
+    }
+
+    if ((hkl_raw >> 16) & 0xF000) == 0xE000 {
+        return ImeProfileInfo {
+            kind: ImeProfileKind::ThirdPartyChinese,
+            lang_id,
+            label: format!("imm({hkl_raw:#x})"),
+        };
+    }
+
+    if let Some(clsid) = tsf_clsid {
+        if clsid == CLSID_MS_PINYIN {
+            return ImeProfileInfo {
+                kind: ImeProfileKind::MicrosoftBuiltIn,
+                lang_id,
+                label: "ms-pinyin".into(),
+            };
+        }
+        if clsid == CLSID_MS_WUBI {
+            return ImeProfileInfo {
+                kind: ImeProfileKind::MicrosoftBuiltIn,
+                lang_id,
+                label: "ms-wubi".into(),
+            };
+        }
+        if clsid == CLSID_MS_BOPOMOFO {
+            return ImeProfileInfo {
+                kind: ImeProfileKind::MicrosoftBuiltIn,
+                lang_id,
+                label: "ms-bopomofo".into(),
+            };
+        }
+        if clsid == CLSID_MS_CHANGJIE {
+            return ImeProfileInfo {
+                kind: ImeProfileKind::MicrosoftBuiltIn,
+                lang_id,
+                label: "ms-changjie".into(),
+            };
+        }
+        let label = if clsid == CLSID_WETYPE {
+            "wetype".into()
+        } else if clsid == CLSID_SOGOU {
+            "sogou".into()
+        } else if clsid == CLSID_RIME {
+            "rime".into()
+        } else {
+            format!("tsf({clsid:?})")
+        };
+        return ImeProfileInfo {
+            kind: ImeProfileKind::ThirdPartyChinese,
+            lang_id,
+            label,
+        };
+    }
+
+    ImeProfileInfo {
+        kind: ImeProfileKind::ThirdPartyChinese,
+        lang_id,
+        label: "unknown-zh".into(),
+    }
+}
+
+fn detect_ime_profile_for_hwnd(target: HWND, ui_tsf_clsid: Option<GUID>) -> ImeProfileInfo {
+    let tid = unsafe { GetWindowThreadProcessId(target, None) };
+    let hkl = unsafe { GetKeyboardLayout(tid) };
+    let clsid = ui_tsf_clsid.or_else(query_active_tsf_clsid);
+    classify_ime_profile(hkl.0 as usize, clsid)
+}
+
+fn is_ime_english(kind: ImeProfileKind, conv: usize, open: usize) -> bool {
+    match kind {
+        ImeProfileKind::NonChineseLayout => true,
+        ImeProfileKind::MicrosoftBuiltIn => open == 0 || (conv & IME_CMODE_NATIVE) == 0,
+        ImeProfileKind::ThirdPartyChinese => open == 0 && (conv & IME_CMODE_NATIVE) == 0,
+    }
+}
+
+fn is_ime_chinese(kind: ImeProfileKind, conv: usize, open: usize) -> bool {
+    match kind {
+        ImeProfileKind::NonChineseLayout => false,
+        ImeProfileKind::MicrosoftBuiltIn => open != 0 && (conv & IME_CMODE_NATIVE) != 0,
+        ImeProfileKind::ThirdPartyChinese => open != 0,
+    }
+}
+
+fn query_ime_raw(ime_hwnd: HWND) -> (usize, usize) {
     unsafe {
         let mut conv: usize = 0;
         let mut open: usize = 0;
@@ -934,8 +1106,7 @@ fn query_ime_is_zh(ime_hwnd: HWND) -> (bool, usize, usize) {
             80,
             Some(&mut open),
         );
-        let is_zh = open != 0 && (conv & IME_CMODE_NATIVE) != 0;
-        (is_zh, conv, open)
+        (conv, open)
     }
 }
 
@@ -978,7 +1149,6 @@ fn send_clean_left_shift_tap() {
 }
 
 fn send_ime_control(ime_hwnd: HWND, cmd: usize, param: isize) {
-    const WM_IME_CONTROL: u32 = 0x0283;
     if ime_hwnd.0.is_null() {
         return;
     }
@@ -996,34 +1166,22 @@ fn send_ime_control(ime_hwnd: HWND, cmd: usize, param: isize) {
     }
 }
 
-fn try_apply_ime_once(ime_hwnd: HWND, main_ime_hwnd: HWND, want_zh: bool) {
-    const IMC_SETCONVERSIONMODE: usize = 0x0002;
-    const IMC_SETOPENSTATUS: usize = 0x0006;
-    const IME_CMODE_NATIVE: usize = 0x0001;
-    const IME_CMODE_SYMBOL: usize = 0x0400;
-
-    if want_zh {
-        send_ime_control(ime_hwnd, IMC_SETOPENSTATUS, 1);
-        send_ime_control(
-            ime_hwnd,
-            IMC_SETCONVERSIONMODE,
-            (IME_CMODE_NATIVE | IME_CMODE_SYMBOL) as isize,
-        );
-    } else {
-        // Always push conversion mode to English even if query_ime_is_zh reports stale open=0
-        send_ime_control(ime_hwnd, IMC_SETCONVERSIONMODE, 0);
-        if !main_ime_hwnd.0.is_null() && main_ime_hwnd != ime_hwnd {
-            send_ime_control(main_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
-        }
+fn send_ime_control_both(ime_hwnd: HWND, main_ime_hwnd: HWND, cmd: usize, param: isize) {
+    send_ime_control(ime_hwnd, cmd, param);
+    if !main_ime_hwnd.0.is_null() && main_ime_hwnd != ime_hwnd {
+        send_ime_control(main_ime_hwnd, cmd, param);
     }
 }
 
 fn reset_ime_to_english_on_hwnd(main_hwnd: HWND) {
-    const IMC_SETOPENSTATUS: usize = 0x0006;
     let target = find_webview_focus_hwnd(main_hwnd);
     let ime_hwnd = unsafe { ImmGetDefaultIMEWnd(target) };
     let main_ime_hwnd = unsafe { ImmGetDefaultIMEWnd(main_hwnd) };
     if ime_hwnd.0.is_null() && main_ime_hwnd.0.is_null() {
+        return;
+    }
+    let profile = detect_ime_profile_for_hwnd(target, query_active_tsf_clsid());
+    if profile.kind == ImeProfileKind::NonChineseLayout {
         return;
     }
     let primary = if !ime_hwnd.0.is_null() {
@@ -1031,12 +1189,9 @@ fn reset_ime_to_english_on_hwnd(main_hwnd: HWND) {
     } else {
         main_ime_hwnd
     };
-    try_apply_ime_once(primary, main_ime_hwnd, false);
-    if query_ime_is_zh(primary).0 {
-        send_ime_control(primary, IMC_SETOPENSTATUS, 0);
-        if !main_ime_hwnd.0.is_null() && main_ime_hwnd != primary {
-            send_ime_control(main_ime_hwnd, IMC_SETOPENSTATUS, 0);
-        }
+    send_ime_control_both(primary, main_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+    if profile.kind == ImeProfileKind::ThirdPartyChinese {
+        send_ime_control_both(primary, main_ime_hwnd, IMC_SETOPENSTATUS, 0);
     }
 }
 
@@ -1055,110 +1210,216 @@ fn is_main_foreground(main_hwnd: HWND) -> bool {
     fg == main_hwnd || unsafe { GetAncestor(fg, GA_ROOT) } == main_hwnd
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_ime_enforcements_pass(
     app: &AppHandle,
     expected_show_gen: u64,
     main_hwnd: HWND,
-    target: HWND,
     ime_hwnd: HWND,
     main_ime_hwnd: HWND,
+    profile: &ImeProfileInfo,
     mode: &str,
     want_zh: bool,
     pass: &str,
     force_s1: bool,
-) -> bool {
-    const IMC_SETOPENSTATUS: usize = 0x0006;
-
+) -> ImePassOutcome {
     let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
     if !active || typed || !is_main_foreground(main_hwnd) {
         logger::info(
             "ime",
-            &format!("pass={pass} target={mode} skipped active={active} typed_abort={typed}"),
+            &format!(
+                "pass={pass} target={mode} ime={} skipped active={active} typed_abort={typed}",
+                profile.label
+            ),
         );
-        return false;
+        return ImePassOutcome::AbortedOrFailed;
     }
 
-    let (is_zh_before, conv_before, open_before) = query_ime_is_zh(ime_hwnd);
-    if !force_s1 && is_zh_before == want_zh {
-        return true;
-    }
-
-    try_apply_ime_once(ime_hwnd, main_ime_hwnd, want_zh);
-    std::thread::sleep(Duration::from_millis(15));
-
-    let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
-    if !active || typed {
-        logger::info(
-            "ime",
-            &format!("pass={pass} target={mode} before=({conv_before:#x},{open_before}) aborted_after_s1 typed_abort={typed}"),
-        );
-        return false;
-    }
-
-    let (is_zh_after_s1, conv_s1, open_s1) = query_ime_is_zh(ime_hwnd);
-    if is_zh_after_s1 == want_zh {
-        logger::info(
-            "ime",
-            &format!("pass={pass} target={mode} via=conversion-mode before=({conv_before:#x},{open_before}) after=({conv_s1:#x},{open_s1}) typed_abort=false"),
-        );
-        return true;
-    }
-
-    // Strategy 2: for Chinese IMEs (e.g., WeType) tracking state via IMC_SETOPENSTATUS
-    if !want_zh {
-        send_ime_control(ime_hwnd, IMC_SETOPENSTATUS, 0);
-        if !main_ime_hwnd.0.is_null() && main_ime_hwnd != ime_hwnd {
-            send_ime_control(main_ime_hwnd, IMC_SETOPENSTATUS, 0);
+    if profile.kind == ImeProfileKind::NonChineseLayout {
+        if !want_zh {
+            logger::info(
+                "ime",
+                &format!(
+                    "pass={pass} target={mode} ime={} via=non-zh-layout lang={:#x}",
+                    profile.label, profile.lang_id
+                ),
+            );
+            return ImePassOutcome::NoChangeNeeded;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        logger::info(
+            "ime",
+            &format!(
+                "pass={pass} target={mode} ime={} non_zh_layout={:#x} typed_abort=false",
+                profile.label, profile.lang_id
+            ),
+        );
+        return ImePassOutcome::AbortedOrFailed;
+    }
+
+    let (conv_before, open_before) = query_ime_raw(ime_hwnd);
+    let already_matched = if want_zh {
+        is_ime_chinese(profile.kind, conv_before, open_before)
+    } else {
+        is_ime_english(profile.kind, conv_before, open_before)
+    };
+    if !force_s1 && already_matched {
+        return ImePassOutcome::NoChangeNeeded;
+    }
+
+    let ime_label = &profile.label;
+
+    if !want_zh {
+        if profile.kind == ImeProfileKind::MicrosoftBuiltIn {
+            // Strategy 1: Microsoft built-in IMEs switch English via conversion mode
+            send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+            std::thread::sleep(Duration::from_millis(15));
+            let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
+            if !active || typed {
+                logger::info(
+                    "ime",
+                    &format!("pass={pass} target={mode} ime={ime_label} before=({conv_before:#x},{open_before}) aborted_after_s1 typed_abort={typed}"),
+                );
+                return ImePassOutcome::AbortedOrFailed;
+            }
+            let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+            if is_ime_english(profile.kind, conv_s1, open_s1) {
+                logger::info(
+                    "ime",
+                    &format!("pass={pass} target={mode} ime={ime_label} via=conversion-mode before=({conv_before:#x},{open_before}) after=({conv_s1:#x},{open_s1}) typed_abort=false"),
+                );
+                return ImePassOutcome::Switched;
+            }
+
+            // Strategy 2: fallback to IMC_SETOPENSTATUS(0) if conversion mode was ignored
+            send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETOPENSTATUS, 0);
+            std::thread::sleep(Duration::from_millis(15));
+            let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
+            if !active || typed {
+                logger::info(
+                    "ime",
+                    &format!("pass={pass} target={mode} ime={ime_label} before=({conv_before:#x},{open_before}) aborted_after_s2 typed_abort={typed}"),
+                );
+                return ImePassOutcome::AbortedOrFailed;
+            }
+            let (conv_s2, open_s2) = query_ime_raw(ime_hwnd);
+            if is_ime_english(profile.kind, conv_s2, open_s2) {
+                logger::info(
+                    "ime",
+                    &format!("pass={pass} target={mode} ime={ime_label} via=open-status before=({conv_before:#x},{open_before}) after=({conv_s2:#x},{open_s2}) typed_abort=false"),
+                );
+                return ImePassOutcome::Switched;
+            }
+        } else {
+            // Third-party Chinese IME (WeType, Sogou, Baidu, QQ, iFlytek, Rime, PalmInput, Huayu, etc.)
+            let had_native_before = (conv_before & IME_CMODE_NATIVE) != 0;
+            let mut conv_dropped_native = false;
+            let mut cur_conv = conv_before;
+            let mut cur_open = open_before;
+
+            if had_native_before || (force_s1 && open_before == 0) {
+                send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+                std::thread::sleep(Duration::from_millis(15));
+                let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
+                if !active || typed {
+                    logger::info(
+                        "ime",
+                        &format!("pass={pass} target={mode} ime={ime_label} before=({conv_before:#x},{open_before}) aborted_after_s1 typed_abort={typed}"),
+                    );
+                    return ImePassOutcome::AbortedOrFailed;
+                }
+                let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+                cur_conv = conv_s1;
+                cur_open = open_s1;
+                conv_dropped_native = had_native_before && (conv_s1 & IME_CMODE_NATIVE) == 0;
+                if is_ime_english(profile.kind, conv_s1, open_s1) {
+                    logger::info(
+                        "ime",
+                        &format!("pass={pass} target={mode} ime={ime_label} via=conversion-mode before=({conv_before:#x},{open_before}) after=({conv_s1:#x},{open_s1}) typed_abort=false"),
+                    );
+                    return ImePassOutcome::Switched;
+                }
+            }
+
+            // Strategy 2: always push IMC_SETOPENSTATUS(0) when cur_open != 0 (fixes WeType (0x0, 1))
+            if cur_open != 0 {
+                send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETOPENSTATUS, 0);
+                if (cur_conv & IME_CMODE_NATIVE) != 0 {
+                    send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
+                if !active || typed {
+                    logger::info(
+                        "ime",
+                        &format!("pass={pass} target={mode} ime={ime_label} before=({conv_before:#x},{open_before}) aborted_after_s2 typed_abort={typed}"),
+                    );
+                    return ImePassOutcome::AbortedOrFailed;
+                }
+                let (conv_s2, open_s2) = query_ime_raw(ime_hwnd);
+                if is_ime_english(profile.kind, conv_s2, open_s2) {
+                    logger::info(
+                        "ime",
+                        &format!("pass={pass} target={mode} ime={ime_label} via=open-status before=({conv_before:#x},{open_before}) after=({conv_s2:#x},{open_s2}) typed_abort=false"),
+                    );
+                    return ImePassOutcome::Switched;
+                }
+                if conv_dropped_native {
+                    logger::info(
+                        "ime",
+                        &format!("pass={pass} target={mode} ime={ime_label} via=conversion-mode-open1 before=({conv_before:#x},{open_before}) after=({conv_s2:#x},{open_s2}) typed_abort=false"),
+                    );
+                    return ImePassOutcome::SwitchedViaConversionOpen1;
+                }
+            }
+        }
+    } else {
+        // Target = Chinese
+        send_ime_control_both(ime_hwnd, main_ime_hwnd, IMC_SETOPENSTATUS, 1);
+        send_ime_control_both(
+            ime_hwnd,
+            main_ime_hwnd,
+            IMC_SETCONVERSIONMODE,
+            (IME_CMODE_NATIVE | IME_CMODE_SYMBOL) as isize,
+        );
+        std::thread::sleep(Duration::from_millis(20));
         let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
         if !active || typed {
             logger::info(
                 "ime",
-                &format!("pass={pass} target={mode} before=({conv_before:#x},{open_before}) aborted_after_s2 typed_abort={typed}"),
+                &format!("pass={pass} target={mode} ime={ime_label} before=({conv_before:#x},{open_before}) aborted_after_s1 typed_abort={typed}"),
             );
-            return false;
+            return ImePassOutcome::AbortedOrFailed;
         }
-        let (is_zh_after_s2, conv_s2, open_s2) = query_ime_is_zh(ime_hwnd);
-        if is_zh_after_s2 == want_zh {
+        let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+        if is_ime_chinese(profile.kind, conv_s1, open_s1) {
             logger::info(
                 "ime",
-                &format!("pass={pass} target={mode} via=open-status before=({conv_before:#x},{open_before}) after=({conv_s2:#x},{open_s2}) typed_abort=false"),
+                &format!("pass={pass} target={mode} ime={ime_label} via=open-and-conversion before=({conv_before:#x},{open_before}) after=({conv_s1:#x},{open_s1}) typed_abort=false"),
             );
-            return true;
+            return ImePassOutcome::Switched;
+        }
+
+        // Defer blind Shift toggle on pass 1 when status reports (0, 0) so pass 2 verifies
+        // whether it was stale TSF suspend or genuine English.
+        if pass == "1" && open_before == 0 && conv_before == 0 {
+            logger::info(
+                "ime",
+                &format!("pass={pass} target={mode} ime={ime_label} defer_shift_to_pass2 before=(0x0,0)"),
+            );
+            return ImePassOutcome::AbortedOrFailed;
         }
     }
 
-    // Strategy 3: guarded Shift tap fallback for Chinese IMEs (WeType, Sogou, etc.)
-    // Avoid blind Shift toggle when wanting Chinese while status reports stale (0,0),
-    // which could flip an already-Chinese IME back into English.
-    if want_zh && open_before == 0 && conv_before == 0 {
-        logger::info(
-            "ime",
-            &format!("pass={pass} target={mode} skip_blind_shift_for_zh before=(0x0,0)"),
-        );
-        return false;
-    }
-    let tid = unsafe { GetWindowThreadProcessId(target, None) };
-    let hkl = unsafe { GetKeyboardLayout(tid) };
-    let lang_id = (hkl.0 as usize) & 0xFFFF;
-    if lang_id != 0x0804 {
-        logger::info(
-            "ime",
-            &format!("pass={pass} target={mode} before=({conv_before:#x},{open_before}) after=({conv_s1:#x},{open_s1}) non_zh_layout={lang_id:#x} typed_abort=false"),
-        );
-        return false;
-    }
-
-    let deadline = Instant::now() + Duration::from_millis(180);
+    // Strategy 3: guarded Left-Shift tap fallback when IMM32 writes are ignored
+    let deadline = Instant::now() + Duration::from_millis(350);
     while any_ime_blocking_modifier_down() {
         let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
         if !active || typed || Instant::now() >= deadline {
             logger::info(
                 "ime",
-                &format!("pass={pass} target={mode} aborted_wait_mod active={active} typed_abort={typed}"),
+                &format!("pass={pass} target={mode} ime={ime_label} aborted_wait_mod active={active} typed_abort={typed}"),
             );
-            return false;
+            return ImePassOutcome::AbortedOrFailed;
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -1167,30 +1428,58 @@ fn run_ime_enforcements_pass(
     if !active || typed || !is_main_foreground(main_hwnd) {
         logger::info(
             "ime",
-            &format!("pass={pass} target={mode} aborted_pre_shift active={active} typed_abort={typed}"),
+            &format!("pass={pass} target={mode} ime={ime_label} aborted_pre_shift active={active} typed_abort={typed}"),
         );
-        return false;
+        return ImePassOutcome::AbortedOrFailed;
     }
 
-    let (still_zh, _, _) = query_ime_is_zh(ime_hwnd);
-    if still_zh == want_zh {
-        return true;
+    let (conv_pre, open_pre) = query_ime_raw(ime_hwnd);
+    let pre_matched = if want_zh {
+        is_ime_chinese(profile.kind, conv_pre, open_pre)
+    } else {
+        is_ime_english(profile.kind, conv_pre, open_pre)
+    };
+    if pre_matched {
+        logger::info(
+            "ime",
+            &format!("pass={pass} target={mode} ime={ime_label} via=settled-before-shift before=({conv_before:#x},{open_before}) after=({conv_pre:#x},{open_pre}) typed_abort=false"),
+        );
+        return ImePassOutcome::Switched;
     }
 
     send_clean_left_shift_tap();
-    std::thread::sleep(Duration::from_millis(20));
-    let (final_zh, final_conv, final_open) = query_ime_is_zh(ime_hwnd);
+    std::thread::sleep(Duration::from_millis(25));
+    let (final_conv, final_open) = query_ime_raw(ime_hwnd);
+    let matched = if want_zh {
+        is_ime_chinese(profile.kind, final_conv, final_open)
+    } else {
+        is_ime_english(profile.kind, final_conv, final_open)
+    };
     logger::info(
         "ime",
         &format!(
-            "pass={pass} target={mode} via=guarded-shift before=({conv_before:#x},{open_before}) after=({final_conv:#x},{final_open}) matched={} typed_abort=false",
-            final_zh == want_zh
+            "pass={pass} target={mode} ime={ime_label} via=guarded-shift before=({conv_before:#x},{open_before}) after=({final_conv:#x},{final_open}) matched={matched} typed_abort=false"
         ),
     );
-    final_zh == want_zh
+    if matched {
+        ImePassOutcome::Switched
+    } else {
+        ImePassOutcome::AbortedOrFailed
+    }
 }
 
-pub fn apply_default_ime_for_show(app: &AppHandle, expected_show_gen: u64) {
+pub fn apply_default_ime_for_show(
+    app: &AppHandle,
+    expected_show_gen: u64,
+    ui_tsf_clsid: Option<GUID>,
+) {
+    let mode = app
+        .try_state::<WindowState>()
+        .and_then(|s| s.default_input_method.lock().ok().map(|g| g.clone()))
+        .unwrap_or_else(|| "en".into());
+    if mode == "off" {
+        return;
+    }
     let Some(main_win) = app.get_webview_window("main") else {
         return;
     };
@@ -1198,10 +1487,6 @@ pub fn apply_default_ime_for_show(app: &AppHandle, expected_show_gen: u64) {
         return;
     };
     let main_hwnd = HWND(raw_main.0 as *mut c_void);
-    let mode = app
-        .try_state::<WindowState>()
-        .and_then(|s| s.default_input_method.lock().ok().map(|g| g.clone()))
-        .unwrap_or_else(|| "en".into());
     let want_zh = mode == "zh";
 
     // Wait up to 100ms for foreground & Chrome_RenderWidgetHostHWND to settle
@@ -1239,23 +1524,24 @@ pub fn apply_default_ime_for_show(app: &AppHandle, expected_show_gen: u64) {
     if ime_hwnd.0.is_null() {
         return;
     }
+    let profile = detect_ime_profile_for_hwnd(target, ui_tsf_clsid);
 
     // Pass 1: unconditionally push target IME mode (catches stale open=0 after TSF suspend)
-    let _ = run_ime_enforcements_pass(
+    let pass1_outcome = run_ime_enforcements_pass(
         app,
         expected_show_gen,
         main_hwnd,
-        target,
         ime_hwnd,
         main_ime_hwnd,
+        &profile,
         &mode,
         want_zh,
         "1",
         true,
     );
 
-    // Pass 2 (+60ms): catch Chromium/TSF asynchronously restoring the previous Chinese mode
-    std::thread::sleep(Duration::from_millis(60));
+    // Pass 2 (+80ms): catch Chromium/TSF asynchronously restoring the previous mode
+    std::thread::sleep(Duration::from_millis(80));
     let (active, typed) = is_show_still_active_and_untyped(app, expected_show_gen);
     if !active || typed || !is_main_foreground(main_hwnd) {
         return;
@@ -1265,15 +1551,23 @@ pub fn apply_default_ime_for_show(app: &AppHandle, expected_show_gen: u64) {
     if ime_hwnd2.0.is_null() {
         return;
     }
-    let (is_zh_now, _, _) = query_ime_is_zh(ime_hwnd2);
-    if is_zh_now != want_zh {
+    let profile2 = detect_ime_profile_for_hwnd(target2, ui_tsf_clsid);
+    let (conv2, open2) = query_ime_raw(ime_hwnd2);
+    let need_pass2 = if !want_zh && pass1_outcome == ImePassOutcome::SwitchedViaConversionOpen1 {
+        (conv2 & IME_CMODE_NATIVE) != 0
+    } else if want_zh {
+        !is_ime_chinese(profile2.kind, conv2, open2)
+    } else {
+        !is_ime_english(profile2.kind, conv2, open2)
+    };
+    if need_pass2 {
         let _ = run_ime_enforcements_pass(
             app,
             expected_show_gen,
             main_hwnd,
-            target2,
             ime_hwnd2,
             main_ime_hwnd,
+            &profile2,
             &mode,
             want_zh,
             "2",
@@ -1287,7 +1581,7 @@ pub fn apply_default_ime(app: &AppHandle) {
         .try_state::<WindowState>()
         .map(|s| s.main_show_gen.load(Ordering::SeqCst))
         .unwrap_or(0);
-    apply_default_ime_for_show(app, show_gen);
+    apply_default_ime_for_show(app, show_gen, None);
 }
 
 fn handle_system_theme_changed(app: &AppHandle) {
@@ -1759,10 +2053,17 @@ fn show_main_window_existing_with_events(
             let _ = app_h.emit("launcher://command-triggered", json!({ "commandId": cid }));
         }
 
-        let ime_app = app_h.clone();
-        std::thread::spawn(move || {
-            apply_default_ime_for_show(&ime_app, show_gen);
-        });
+        let default_ime = app_h
+            .try_state::<WindowState>()
+            .and_then(|s| s.default_input_method.lock().ok().map(|g| g.clone()))
+            .unwrap_or_else(|| "en".into());
+        if default_ime != "off" {
+            let ui_tsf_clsid = query_active_tsf_clsid();
+            let ime_app = app_h.clone();
+            std::thread::spawn(move || {
+                apply_default_ime_for_show(&ime_app, show_gen, ui_tsf_clsid);
+            });
+        }
     });
 }
 
@@ -2302,6 +2603,15 @@ pub fn close_settings_window(app: &AppHandle) {
         logger::info("window", "destroying settings window from Rust");
         let _ = win.destroy();
     }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        if handle.get_webview_window("settings").is_none()
+            && handle.get_webview_window("tray-menu").is_none()
+        {
+            crate::stats::trim_process_tree_working_sets();
+        }
+    });
 }
 
 fn monitor_at_point(window: &WebviewWindow, x: i32, y: i32) -> Option<tauri::Monitor> {
@@ -2646,5 +2956,73 @@ mod tests {
             clamp_point_to_work_area(-2200, -100, 680, 446, -1920, 0, 1920, 1040),
             (-1920, 0)
         );
+    }
+
+    #[test]
+    fn classify_ime_profile_handles_builtin_third_party_imm_and_non_zh() {
+        let ms_pinyin = classify_ime_profile(0x0804_0804, Some(CLSID_MS_PINYIN));
+        assert_eq!(ms_pinyin.kind, ImeProfileKind::MicrosoftBuiltIn);
+        assert_eq!(ms_pinyin.label, "ms-pinyin");
+
+        let ms_wubi = classify_ime_profile(0x0804_0804, Some(CLSID_MS_WUBI));
+        assert_eq!(ms_wubi.kind, ImeProfileKind::MicrosoftBuiltIn);
+        assert_eq!(ms_wubi.label, "ms-wubi");
+
+        let ms_bopomofo = classify_ime_profile(0x0404_0404, Some(CLSID_MS_BOPOMOFO));
+        assert_eq!(ms_bopomofo.kind, ImeProfileKind::MicrosoftBuiltIn);
+        assert_eq!(ms_bopomofo.label, "ms-bopomofo");
+
+        let ms_changjie = classify_ime_profile(0x0C04_0C04, Some(CLSID_MS_CHANGJIE));
+        assert_eq!(ms_changjie.kind, ImeProfileKind::MicrosoftBuiltIn);
+        assert_eq!(ms_changjie.label, "ms-changjie");
+
+        let wetype = classify_ime_profile(0x0804_0804, Some(CLSID_WETYPE));
+        assert_eq!(wetype.kind, ImeProfileKind::ThirdPartyChinese);
+        assert_eq!(wetype.label, "wetype");
+
+        let sogou = classify_ime_profile(0x0804_0804, Some(CLSID_SOGOU));
+        assert_eq!(sogou.kind, ImeProfileKind::ThirdPartyChinese);
+        assert_eq!(sogou.label, "sogou");
+
+        let rime = classify_ime_profile(0x0804_0804, Some(CLSID_RIME));
+        assert_eq!(rime.kind, ImeProfileKind::ThirdPartyChinese);
+        assert_eq!(rime.label, "rime");
+
+        let unknown_third_party = classify_ime_profile(
+            0x0804_0804,
+            Some(GUID::from_u128(0x11111111_2222_3333_4444_555555555555)),
+        );
+        assert_eq!(unknown_third_party.kind, ImeProfileKind::ThirdPartyChinese);
+
+        let no_clsid_zh = classify_ime_profile(0x0804_0804, None);
+        assert_eq!(no_clsid_zh.kind, ImeProfileKind::ThirdPartyChinese);
+        assert_eq!(no_clsid_zh.label, "unknown-zh");
+
+        let legacy_imm = classify_ime_profile(0xE020_0804, None);
+        assert_eq!(legacy_imm.kind, ImeProfileKind::ThirdPartyChinese);
+        assert!(legacy_imm.label.starts_with("imm("));
+
+        let en_us = classify_ime_profile(0x0409_0409, None);
+        assert_eq!(en_us.kind, ImeProfileKind::NonChineseLayout);
+    }
+
+    #[test]
+    fn ime_state_predicates_distinguish_open1_conv0() {
+        // Key regression: (conv=0x0, open=1) is English on MS Pinyin but Chinese on WeType/Rime
+        assert!(is_ime_english(ImeProfileKind::MicrosoftBuiltIn, 0x0, 1));
+        assert!(!is_ime_chinese(ImeProfileKind::MicrosoftBuiltIn, 0x0, 1));
+        assert!(is_ime_chinese(ImeProfileKind::MicrosoftBuiltIn, 0x401, 1));
+        assert!(!is_ime_english(ImeProfileKind::MicrosoftBuiltIn, 0x401, 1));
+        assert!(is_ime_english(ImeProfileKind::MicrosoftBuiltIn, 0x1, 0));
+
+        assert!(!is_ime_english(ImeProfileKind::ThirdPartyChinese, 0x0, 1));
+        assert!(is_ime_chinese(ImeProfileKind::ThirdPartyChinese, 0x0, 1));
+        assert!(is_ime_english(ImeProfileKind::ThirdPartyChinese, 0x0, 0));
+        assert!(!is_ime_chinese(ImeProfileKind::ThirdPartyChinese, 0x0, 0));
+        assert!(!is_ime_english(ImeProfileKind::ThirdPartyChinese, 0x1, 0));
+        assert!(!is_ime_chinese(ImeProfileKind::ThirdPartyChinese, 0x1, 0));
+
+        assert!(is_ime_english(ImeProfileKind::NonChineseLayout, 0x401, 1));
+        assert!(!is_ime_chinese(ImeProfileKind::NonChineseLayout, 0x401, 1));
     }
 }

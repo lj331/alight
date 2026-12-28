@@ -25,10 +25,19 @@ pub struct UpdateCheckResult {
     pub checked_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JustUpdatedInfo {
+    pub version: String,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+}
+
 #[derive(Default)]
 pub struct UpdaterState {
     pub latest_status: RwLock<Option<UpdateCheckResult>>,
     pub notified_version: RwLock<Option<String>>,
+    pub pending_just_updated: RwLock<Option<JustUpdatedInfo>>,
     pub op_busy: std::sync::atomic::AtomicBool,
 }
 
@@ -149,48 +158,46 @@ pub async fn check_for_update(app: &AppHandle, silent: bool) -> UpdateCheckResul
     let current = env!("CARGO_PKG_VERSION").to_string();
     let checked_at = now_unix_secs();
     let mirror = mirror_prefix_from_app(app);
-    let endpoint_str = build_endpoint_url(&mirror);
-    let endpoint_url = match Url::parse(&endpoint_str) {
-        Ok(u) => u,
-        Err(e) => {
-            let res = UpdateCheckResult {
-                has_update: false,
-                current_version: current,
-                latest_version: None,
-                notes: None,
-                pub_date: None,
-                error: Some(format!("更新地址无效：{e}")),
-                checked_at,
-            };
-            if !silent {
-                store_status(app, &res);
+    let mut builder = app.updater_builder().timeout(Duration::from_secs(12));
+    if !mirror.trim().is_empty() {
+        let endpoint_str = build_endpoint_url(&mirror);
+        let endpoint_url = match Url::parse(&endpoint_str) {
+            Ok(u) => u,
+            Err(e) => {
+                let res = UpdateCheckResult {
+                    has_update: false,
+                    current_version: current,
+                    latest_version: None,
+                    notes: None,
+                    pub_date: None,
+                    error: Some(format!("更新地址无效：{e}")),
+                    checked_at,
+                };
+                if !silent {
+                    store_status(app, &res);
+                }
+                return res;
             }
-            return res;
-        }
-    };
-
-    let builder = match app
-        .updater_builder()
-        .endpoints(vec![endpoint_url])
-        .and_then(|b| Ok(b.timeout(Duration::from_secs(12))))
-    {
-        Ok(b) => b,
-        Err(e) => {
-            let res = UpdateCheckResult {
-                has_update: false,
-                current_version: current,
-                latest_version: None,
-                notes: None,
-                pub_date: None,
-                error: Some(format!("初始化更新器失败：{e}")),
-                checked_at,
-            };
-            if !silent {
-                store_status(app, &res);
+        };
+        builder = match builder.endpoints(vec![endpoint_url]) {
+            Ok(b) => b,
+            Err(e) => {
+                let res = UpdateCheckResult {
+                    has_update: false,
+                    current_version: current,
+                    latest_version: None,
+                    notes: None,
+                    pub_date: None,
+                    error: Some(format!("初始化更新器失败：{e}")),
+                    checked_at,
+                };
+                if !silent {
+                    store_status(app, &res);
+                }
+                return res;
             }
-            return res;
-        }
-    };
+        };
+    }
 
     let updater = match builder.build() {
         Ok(u) => u,
@@ -312,13 +319,20 @@ pub async fn install_update(app: &AppHandle) -> Result<(), String> {
     let _guard = BusyGuard(app);
 
     let mirror = mirror_prefix_from_app(app);
-    let endpoint_url =
-        Url::parse(&build_endpoint_url(&mirror)).map_err(|e| format!("更新地址无效：{e}"))?;
-    let updater = app
+    let mut builder = app
         .updater_builder()
-        .endpoints(vec![endpoint_url])
-        .map_err(|e| format!("设置更新地址失败：{e}"))?
         .timeout(Duration::from_secs(60))
+        .on_before_exit(move || {
+            crate::signal_single_instance_shutdown();
+        });
+    if !mirror.trim().is_empty() {
+        let endpoint_url =
+            Url::parse(&build_endpoint_url(&mirror)).map_err(|e| format!("更新地址无效：{e}"))?;
+        builder = builder
+            .endpoints(vec![endpoint_url])
+            .map_err(|e| format!("设置更新地址失败：{e}"))?;
+    }
+    let updater = builder
         .build()
         .map_err(|e| format!("构建更新器失败：{e}"))?;
     let Some(update) = updater
@@ -340,6 +354,7 @@ pub async fn install_update(app: &AppHandle) -> Result<(), String> {
                     serde_json::json!({
                         "downloaded": downloaded,
                         "total": content_len,
+                        "stage": "downloading",
                     }),
                 );
             },
@@ -348,10 +363,86 @@ pub async fn install_update(app: &AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| format!("下载更新包失败：{e}"))?;
 
+    let _ = app.emit(
+        "launcher://update-progress",
+        serde_json::json!({
+            "downloaded": downloaded,
+            "total": Some(downloaded),
+            "stage": "installing",
+        }),
+    );
+
+    if let Some(marker) = just_updated_marker_path(app) {
+        let info = JustUpdatedInfo {
+            version: update.version.trim().to_string(),
+            notes: update.body.clone(),
+            pub_date: update.date.map(|d| d.to_string()),
+        };
+        let payload = serde_json::to_vec(&info)
+            .unwrap_or_else(|_| info.version.as_bytes().to_vec());
+        let _ = crate::util::atomic_write_bytes(&marker, &payload);
+    }
+    hud::show(
+        app,
+        &format!("下载完成，正在后台静默升级至 v{} 并自动重启…", update.version),
+        hud::HudKind::Info,
+    );
+    std::thread::sleep(Duration::from_millis(350));
+
     update
         .install(bytes)
         .map_err(|e| format!("安装更新失败：{e}"))?;
     Ok(())
+}
+
+fn just_updated_marker_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .map(|d| d.join(".just_updated"))
+}
+
+pub fn parse_just_updated_marker(raw: &str) -> Option<JustUpdatedInfo> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = serde_json::from_str::<JustUpdatedInfo>(trimmed) {
+        let version = parsed.version.trim().to_string();
+        if !version.is_empty() {
+            return Some(JustUpdatedInfo {
+                version,
+                notes: parsed.notes,
+                pub_date: parsed.pub_date,
+            });
+        }
+    }
+    Some(JustUpdatedInfo {
+        version: trimmed.to_string(),
+        notes: None,
+        pub_date: None,
+    })
+}
+
+pub fn consume_just_updated_info(app: &AppHandle) -> Option<JustUpdatedInfo> {
+    let path = just_updated_marker_path(app)?;
+    if !path.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&path).ok();
+    let _ = std::fs::remove_file(&path);
+    let info = content.as_deref().and_then(parse_just_updated_marker)?;
+    if let Some(state) = app.try_state::<UpdaterState>() {
+        if let Ok(mut guard) = state.pending_just_updated.write() {
+            *guard = Some(info.clone());
+        }
+    }
+    Some(info)
+}
+
+pub fn take_just_updated_info(app: &AppHandle) -> Option<JustUpdatedInfo> {
+    app.try_state::<UpdaterState>()
+        .and_then(|s| s.pending_just_updated.write().ok().and_then(|mut g| g.take()))
 }
 
 /// Checks for updates shortly after startup (when auto-check is enabled)
@@ -403,5 +494,21 @@ mod tests {
         assert!(should_notify_update("0.2.3", Some("0.2.2"), None));
         assert!(!should_notify_update("0.2.2", None, Some("0.2.2")));
         assert!(should_notify_update("0.2.3", None, Some("0.2.2")));
+    }
+
+    #[test]
+    fn parses_just_updated_marker_json_and_plain_text() {
+        let json = "{\"version\":\"0.2.3\",\"notes\":\"### 新增功能\\n- 演示\",\"pubDate\":\"2026-12-28T12:00:00Z\"}";
+        let parsed = parse_just_updated_marker(json).expect("json marker");
+        assert_eq!(parsed.version, "0.2.3");
+        assert_eq!(parsed.notes.as_deref(), Some("### 新增功能\n- 演示"));
+        assert_eq!(parsed.pub_date.as_deref(), Some("2026-12-28T12:00:00Z"));
+
+        let plain = parse_just_updated_marker(" 0.2.3 \n").expect("plain marker");
+        assert_eq!(plain.version, "0.2.3");
+        assert!(plain.notes.is_none());
+        assert!(plain.pub_date.is_none());
+
+        assert!(parse_just_updated_marker("   ").is_none());
     }
 }

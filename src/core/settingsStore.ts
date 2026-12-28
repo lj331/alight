@@ -13,6 +13,7 @@ import type {
   CoreGeneralSettings,
   FxRatesPayload,
   HotkeyMutationResult,
+  JustUpdatedInfo,
   KitepackInspectResult,
   KitepackRestoreResult,
   MemoryBreakdown,
@@ -45,6 +46,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
       defaultInputMethod: "en",
       onboardingCompleted: false,
       showEmptyStateDashboard: true,
+      dashboardQuickModules: ["mod-clash-rules"],
+      dashboardShowApps: true,
+      dashboardAppLimit: 5,
       updateCheckAuto: true,
       updateMirrorPrefix: "",
       lastUpdateCheckAt: null,
@@ -211,6 +215,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
       },
     },
     "bridge-argus": {
+      enabled: false,
+      config: {
+        binaryPath: "",
+      },
+    },
+    "bridge-tailremote": {
+      enabled: false,
+      config: {
+        binaryPath: "",
+      },
+    },
+    "bridge-mi-hyperconnect": {
       enabled: false,
       config: {
         binaryPath: "",
@@ -402,6 +418,78 @@ export const DEFAULT_SETTINGS: AppSettings = {
       hotkey: "",
       scope: "global",
     },
+    "bridge-tailremote.status": {
+      enabled: true,
+      alias: "tr",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.connect": {
+      enabled: true,
+      alias: "trc",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.toggle": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.direct": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.panel": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.wake": {
+      enabled: true,
+      alias: "wake",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-tailremote.display": {
+      enabled: true,
+      alias: "vdisp",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-mi-hyperconnect.status": {
+      enabled: true,
+      alias: "mi",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-mi-hyperconnect.send": {
+      enabled: true,
+      alias: "misend",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-mi-hyperconnect.toggle": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-mi-hyperconnect.receive_dir": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
+    "bridge-mi-hyperconnect.settings": {
+      enabled: true,
+      alias: "",
+      hotkey: "",
+      scope: "global",
+    },
   },
 };
 
@@ -586,6 +674,10 @@ export function getUpdateStatus(): Promise<UpdateCheckResult | null> {
   return invoke<UpdateCheckResult | null>("get_update_status");
 }
 
+export function takeJustUpdatedInfo(): Promise<JustUpdatedInfo | null> {
+  return invoke<JustUpdatedInfo | null>("take_just_updated_info");
+}
+
 export function installAppUpdate(): Promise<void> {
   return invoke<void>("install_app_update");
 }
@@ -605,14 +697,19 @@ export function subscribeUpdateAvailable(
 }
 
 export function subscribeUpdateProgress(
-  cb: (progress: { downloaded: number; total?: number | null }) => void
+  cb: (progress: {
+    downloaded: number;
+    total?: number | null;
+    stage?: "downloading" | "installing";
+  }) => void
 ): Promise<UnlistenFn> {
-  return listen<{ downloaded: number; total?: number | null }>(
-    "launcher://update-progress",
-    (event) => {
-      cb(event.payload);
-    }
-  );
+  return listen<{
+    downloaded: number;
+    total?: number | null;
+    stage?: "downloading" | "installing";
+  }>("launcher://update-progress", (event) => {
+    cb(event.payload);
+  });
 }
 
 export function getFxRates(): Promise<FxRatesPayload | null> {

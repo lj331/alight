@@ -36,12 +36,47 @@ fn default_input_method() -> String {
     "en".into()
 }
 
+pub fn normalize_default_input_method(value: &str) -> &'static str {
+    match value {
+        "zh" => "zh",
+        "off" => "off",
+        _ => "en",
+    }
+}
+
 fn default_theme_mode() -> String {
     "system".into()
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_dashboard_quick_modules() -> Vec<String> {
+    vec!["mod-clash-rules".into()]
+}
+
+fn default_dashboard_app_limit() -> u32 {
+    5
+}
+
+pub const KNOWN_DASHBOARD_QUICK_MODULES: &[&str] = &[
+    "mod-clash-rules",
+    "mod-private-vault",
+    "bridge-tailremote",
+    "bridge-mi-hyperconnect",
+];
+
+pub fn normalize_dashboard_quick_modules(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for id in raw {
+        let trimmed = id.trim();
+        if KNOWN_DASHBOARD_QUICK_MODULES.contains(&trimmed) && seen.insert(trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -59,11 +94,17 @@ pub struct CoreGeneralSettings {
     #[serde(default = "default_idle_destroy_minutes")]
     pub idle_destroy_minutes: u32, // 1..=60
     #[serde(default = "default_input_method")]
-    pub default_input_method: String, // "en" | "zh"
+    pub default_input_method: String, // "en" | "zh" | "off"
     #[serde(default = "default_true")]
     pub onboarding_completed: bool,
     #[serde(default = "default_true")]
     pub show_empty_state_dashboard: bool,
+    #[serde(default = "default_dashboard_quick_modules")]
+    pub dashboard_quick_modules: Vec<String>,
+    #[serde(default = "default_true")]
+    pub dashboard_show_apps: bool,
+    #[serde(default = "default_dashboard_app_limit")]
+    pub dashboard_app_limit: u32,
     #[serde(default = "default_true")]
     pub update_check_auto: bool,
     #[serde(default)]
@@ -88,6 +129,9 @@ impl Default for CoreGeneralSettings {
             default_input_method: default_input_method(),
             onboarding_completed: false,
             show_empty_state_dashboard: true,
+            dashboard_quick_modules: default_dashboard_quick_modules(),
+            dashboard_show_apps: true,
+            dashboard_app_limit: default_dashboard_app_limit(),
             update_check_auto: true,
             update_mirror_prefix: String::new(),
             last_update_check_at: None,
@@ -308,6 +352,18 @@ pub fn command_label(command_id: &str) -> &'static str {
         "bridge-tools3000.content" => "Tools3000 笔记检索",
         "bridge-argus.overview" => "Argus 系统概览",
         "bridge-argus.process" => "Argus 进程巡检",
+        "bridge-tailremote.status" => "TailRemote 远控总览",
+        "bridge-tailremote.connect" => "TailRemote 连接在线设备",
+        "bridge-tailremote.toggle" => "启停 TailRemote 被控端",
+        "bridge-tailremote.direct" => "开关 TailRemote 局域网直连",
+        "bridge-tailremote.panel" => "打开 TailRemote 原生面板",
+        "bridge-tailremote.wake" => "TailRemote 远程唤醒",
+        "bridge-tailremote.display" => "TailRemote 虚拟显示器",
+        "bridge-mi-hyperconnect.status" => "小米互联总览",
+        "bridge-mi-hyperconnect.send" => "小米互联发送文件",
+        "bridge-mi-hyperconnect.toggle" => "启停小米互联后台服务",
+        "bridge-mi-hyperconnect.receive_dir" => "打开小米互联接收目录",
+        "bridge-mi-hyperconnect.settings" => "打开小米互联设置",
         id if id.starts_with("mod-app-launcher.") => "应用快捷启动",
         id if id.starts_with("mod-web-search.") => "自定义搜索引擎",
         id if id.starts_with("mod-run.") => "终端预设命令",
@@ -511,6 +567,20 @@ pub fn default_modules() -> BTreeMap<String, ModuleSettingsEntry> {
             config: json!({ "binaryPath": "" }),
         },
     );
+    m.insert(
+        "bridge-tailremote".into(),
+        ModuleSettingsEntry {
+            enabled: false,
+            config: json!({ "binaryPath": "" }),
+        },
+    );
+    m.insert(
+        "bridge-mi-hyperconnect".into(),
+        ModuleSettingsEntry {
+            enabled: false,
+            config: json!({ "binaryPath": "" }),
+        },
+    );
     m
 }
 
@@ -548,6 +618,18 @@ pub fn default_commands() -> BTreeMap<String, CommandSettingsEntry> {
         ("bridge-tools3000.content", Some("doc"), "", "global"),
         ("bridge-argus.overview", Some("sys"), "", "global"),
         ("bridge-argus.process", Some("proc"), "", "global"),
+        ("bridge-tailremote.status", Some("tr"), "", "global"),
+        ("bridge-tailremote.connect", Some("trc"), "", "global"),
+        ("bridge-tailremote.toggle", Some(""), "", "global"),
+        ("bridge-tailremote.direct", Some(""), "", "global"),
+        ("bridge-tailremote.panel", Some(""), "", "global"),
+        ("bridge-tailremote.wake", Some("wake"), "", "global"),
+        ("bridge-tailremote.display", Some("vdisp"), "", "global"),
+        ("bridge-mi-hyperconnect.status", Some("mi"), "", "global"),
+        ("bridge-mi-hyperconnect.send", Some("misend"), "", "global"),
+        ("bridge-mi-hyperconnect.toggle", Some(""), "", "global"),
+        ("bridge-mi-hyperconnect.receive_dir", Some(""), "", "global"),
+        ("bridge-mi-hyperconnect.settings", Some(""), "", "global"),
     ];
     for (id, alias, hotkey, scope) in entries {
         c.insert(
@@ -626,11 +708,23 @@ pub fn sanitize_and_merge_defaults(settings: &mut AppSettings) -> bool {
         changed = true;
     }
 
-    if !matches!(
-        settings.core.general.default_input_method.as_str(),
-        "en" | "zh"
-    ) {
-        settings.core.general.default_input_method = "en".into();
+    let normalized_ime =
+        normalize_default_input_method(&settings.core.general.default_input_method);
+    if settings.core.general.default_input_method != normalized_ime {
+        settings.core.general.default_input_method = normalized_ime.into();
+        changed = true;
+    }
+
+    let normalized_quick =
+        normalize_dashboard_quick_modules(&settings.core.general.dashboard_quick_modules);
+    if normalized_quick != settings.core.general.dashboard_quick_modules {
+        settings.core.general.dashboard_quick_modules = normalized_quick;
+        changed = true;
+    }
+
+    let clamped_app_limit = settings.core.general.dashboard_app_limit.clamp(1, 8);
+    if clamped_app_limit != settings.core.general.dashboard_app_limit {
+        settings.core.general.dashboard_app_limit = clamped_app_limit;
         changed = true;
     }
 
@@ -1559,11 +1653,11 @@ mod tests {
     }
 
     #[test]
-    fn default_schema_has_12_modules_and_31_commands() {
+    fn default_schema_has_14_modules_and_43_commands() {
         let s = default_settings();
         assert_eq!(s.version, 2);
-        assert_eq!(s.modules.len(), 12);
-        assert_eq!(s.commands.len(), 31);
+        assert_eq!(s.modules.len(), 14);
+        assert_eq!(s.commands.len(), 43);
         assert_eq!(s.core.general.toggle_hotkey, "Alt+Space");
         assert_eq!(
             s.core.general.keep_query_modules,
@@ -1636,8 +1730,8 @@ mod tests {
         let dir = temp_dir("corrupt");
         fs::write(dir.join("settings.json"), "{broken json").unwrap();
         let loaded = load_settings_from_dir(&dir);
-        assert_eq!(loaded.modules.len(), 12);
-        assert_eq!(loaded.commands.len(), 31);
+        assert_eq!(loaded.modules.len(), 14);
+        assert_eq!(loaded.commands.len(), 43);
         assert!(dir.join("settings.json.corrupt").exists());
 
         // Partial settings missing modules/commands get merged on load
@@ -1648,6 +1742,32 @@ mod tests {
         let merged = load_settings_from_dir(&dir);
         assert!(merged.modules.contains_key("bridge-argus"));
         assert!(merged.commands.contains_key("bridge-argus.overview"));
+
+        // Legacy settings JSON without dashboardQuickModules/dashboardShowApps/dashboardAppLimit
+        let legacy_json = r#"{
+            "version": 2,
+            "core": {
+                "general": {
+                    "launchAtStartup": false,
+                    "hideOnBlur": true,
+                    "multiMonitorMode": "cursor",
+                    "clearQueryOnHide": false,
+                    "toggleHotkey": "Alt+Space"
+                }
+            },
+            "modules": {},
+            "commands": {}
+        }"#;
+        fs::write(dir.join("settings.json"), legacy_json).unwrap();
+        let migrated = load_settings_from_dir(&dir);
+        assert_eq!(
+            migrated.core.general.dashboard_quick_modules,
+            vec!["mod-clash-rules".to_string()]
+        );
+        assert!(migrated.core.general.dashboard_show_apps);
+        assert_eq!(migrated.core.general.dashboard_app_limit, 5);
+        assert!(!migrated.modules["bridge-tailremote"].enabled);
+        assert!(!migrated.modules["bridge-mi-hyperconnect"].enabled);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1929,5 +2049,9 @@ mod tests {
         assert!(!sanitize_and_merge_defaults(&mut s));
         assert_eq!(s.core.appearance.theme_mode, "light");
         assert_eq!(s.core.general.default_input_method, "zh");
+
+        s.core.general.default_input_method = "off".into();
+        assert!(!sanitize_and_merge_defaults(&mut s));
+        assert_eq!(s.core.general.default_input_method, "off");
     }
 }

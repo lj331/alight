@@ -10,12 +10,15 @@ import { clashRulesModule } from "./clash-rules";
 import { webSearchModule } from "./web-search";
 import { argusBridgeModule } from "./bridges/argus";
 import { arkeBridgeModule } from "./bridges/arke";
+import { miHyperconnectBridgeModule } from "./bridges/mi-hyperconnect";
+import { tailremoteBridgeModule } from "./bridges/tailremote";
 import { tools3000BridgeModule } from "./bridges/tools3000";
 
 /**
  * Registered modules in strict evaluation priority order:
  * calculator -> quick-tools -> app-launcher -> web-search -> run ->
- * system-actions -> script-commands -> bridge-arke -> bridge-tools3000 -> bridge-argus
+ * system-actions -> private-vault -> clash-rules -> script-commands ->
+ * bridge-arke -> bridge-tools3000 -> bridge-argus -> bridge-tailremote -> bridge-mi-hyperconnect
  */
 export const ALL_MODULES: LauncherModule[] = [
   calculatorModule,
@@ -30,6 +33,8 @@ export const ALL_MODULES: LauncherModule[] = [
   arkeBridgeModule,
   tools3000BridgeModule,
   argusBridgeModule,
+  tailremoteBridgeModule,
+  miHyperconnectBridgeModule,
 ];
 
 export {
@@ -45,4 +50,6 @@ export {
   arkeBridgeModule,
   tools3000BridgeModule,
   argusBridgeModule,
+  tailremoteBridgeModule,
+  miHyperconnectBridgeModule,
 };

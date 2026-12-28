@@ -386,7 +386,9 @@ pub fn extract_exe_icon_data_url(path: &Path) -> Option<String> {
     if !path.exists() {
         return None;
     }
-    extract_icon_from_path(path).or_else(|| extract_icon_from_path_index(path, 0))
+    // ExtractIconExW returns None when an exe has no embedded icon resource,
+    // avoiding Windows' generic white-window placeholder icon from SHGetFileInfoW.
+    extract_icon_from_path_index(path, 0)
 }
 
 fn open_file_dialog(
@@ -485,10 +487,10 @@ pub fn pick_local_folder() -> Result<Option<String>, String> {
 
 pub fn pick_open_kitepack() -> Result<Option<String>, String> {
     open_file_dialog(
-        "选择 Alight 备份包 (.alightpack / .kitepack / settings.json)",
+        "选择 Alight 备份包 (.alightpack / settings.json)",
         FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
         &[
-            ("Alight 备份包 (*.alightpack;*.kitepack;*.json)", "*.alightpack;*.kitepack;*.json"),
+            ("Alight 备份包 (*.alightpack;*.json)", "*.alightpack;*.json"),
             ("所有文件 (*.*)", "*.*"),
         ],
         "文件",

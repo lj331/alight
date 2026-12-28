@@ -12,8 +12,10 @@ import {
   installAppUpdate,
   subscribeUpdateAvailable,
   subscribeUpdateProgress,
+  takeJustUpdatedInfo,
   trimMemoryNow,
 } from "../../core/settingsStore";
+import { getUpdateSummaryLine } from "../../core/releaseNotes";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   BridgesStatus,
@@ -24,6 +26,8 @@ import type {
 } from "../../core/types";
 import { ModuleIcon } from "../ModuleIcon";
 import { KiteTooltip } from "../KiteTooltip";
+import { OverlayScrollbar } from "../OverlayScrollbar";
+import { ReleaseNotesBody } from "../ReleaseNotesBody";
 import { formatCompactPath, formatFxTime } from "./settingsUtils";
 import type { SharedPageProps } from "./types";
 
@@ -53,7 +57,17 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<{ downloaded: number; total?: number | null } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{
+    downloaded: number;
+    total?: number | null;
+    stage?: "downloading" | "installing";
+  } | null>(null);
+  const [updateNotesModal, setUpdateNotesModal] = useState<{
+    mode: "available" | "updated";
+    version: string;
+    notes?: string | null;
+    pubDate?: string | null;
+  } | null>(null);
   const [mirrorDraft, setMirrorDraft] = useState(settings.core.general.updateMirrorPrefix || "");
 
   useEffect(() => {
@@ -61,10 +75,35 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
   }, [settings.core.general.updateMirrorPrefix]);
 
   useEffect(() => {
+    if (!updateNotesModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setUpdateNotesModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [updateNotesModal]);
+
+  useEffect(() => {
     let active = true;
     void getUpdateStatus()
       .then((st) => {
         if (active && st) setUpdateStatus(st);
+      })
+      .catch(() => {});
+    void takeJustUpdatedInfo()
+      .then((info) => {
+        if (active && info && info.version) {
+          setUpdateNotesModal({
+            mode: "updated",
+            version: info.version,
+            notes: info.notes ?? null,
+            pubDate: info.pubDate ?? null,
+          });
+        }
       })
       .catch(() => {});
     const unlisteners: Array<() => void> = [];
@@ -118,7 +157,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
     setUpdateProgress({ downloaded: 0, total: null });
     try {
       await installAppUpdate();
-      onShowToast("更新已安装，正在重启 Alight…", "ok");
+      onShowToast("更新下载完成，正在后台静默升级并重启 Alight…", "ok");
       await relaunch();
     } catch (err) {
       onShowToast(`更新失败：${err instanceof Error ? err.message : String(err)}`, "warn");
@@ -228,6 +267,18 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
       name: "Argus 监控",
       fallbackSub: "查看电脑负载与正在运行的程序",
     },
+    {
+      key: "tailremote",
+      iconKey: "bridge-tailremote",
+      name: "TailRemote 远控",
+      fallbackSub: "查看远控状态、连接在线设备与远程唤醒",
+    },
+    {
+      key: "miHyperconnect",
+      iconKey: "bridge-mi-hyperconnect",
+      name: "小米互联",
+      fallbackSub: "局域网设备互传文件与后台服务控制",
+    },
   ];
 
   const handleRefreshFx = async () => {
@@ -310,34 +361,57 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
                 {updateStatus?.error
                   ? updateStatus.error
                   : updateStatus?.hasUpdate
-                  ? updateStatus.notes || "点击右侧按钮下载并自动安装更新"
+                  ? getUpdateSummaryLine(
+                      updateStatus.notes,
+                      updateStatus.latestVersion ?? undefined
+                    )
                   : updateStatus
                   ? "当前已是最新版本"
-                  : "自动检测新版本并校验文件完整性"}
+                  : "自动检测新版本，确认后在后台静默升级并重启"}
               </div>
             </div>
           </div>
-          <div style={{ display: "flex", gap: "8px" }}>
-            <button
-              type="button"
-              className="ctrl-btn"
-              disabled={checkingUpdate || installingUpdate}
-              onClick={() => void handleCheckUpdate()}
-            >
-              {checkingUpdate ? "检查中…" : "检查更新"}
-            </button>
-            {updateStatus?.hasUpdate && (
+          <div className="update-card-actions">
+            {updateStatus?.hasUpdate && updateStatus.latestVersion ? (
+              <>
+                <button
+                  type="button"
+                  className="ctrl-btn"
+                  disabled={installingUpdate}
+                  onClick={() =>
+                    setUpdateNotesModal({
+                      mode: "available",
+                      version: updateStatus.latestVersion!,
+                      notes: updateStatus.notes,
+                      pubDate: updateStatus.pubDate,
+                    })
+                  }
+                >
+                  更新内容
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={installingUpdate}
+                  onClick={() => void handleInstallUpdate()}
+                >
+                  {installingUpdate
+                    ? updateProgress?.stage === "installing"
+                      ? "正在安装并重启…"
+                      : updateProgress?.total
+                      ? `下载 ${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
+                      : "更新中…"
+                    : "静默更新并重启"}
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                className="btn-primary"
-                disabled={installingUpdate}
-                onClick={() => void handleInstallUpdate()}
+                className="ctrl-btn"
+                disabled={checkingUpdate || installingUpdate}
+                onClick={() => void handleCheckUpdate()}
               >
-                {installingUpdate
-                  ? updateProgress?.total
-                    ? `下载 ${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
-                    : "安装中…"
-                  : "下载并重启"}
+                {checkingUpdate ? "检查中…" : "检查更新"}
               </button>
             )}
           </div>
@@ -684,6 +758,89 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({
           );
         })}
       </div>
+      {updateNotesModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="update-notes-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setUpdateNotesModal(null);
+            }
+          }}
+        >
+          <div className="modal-box bridge-guide-modal update-notes-modal">
+            <div className="bridge-guide-head">
+              <div className="bridge-guide-head-lead">
+                {updateNotesModal.mode === "updated" && (
+                  <span className="update-success-badge">✓ 更新成功</span>
+                )}
+                <h3 id="update-notes-modal-title">
+                  {updateNotesModal.mode === "updated"
+                    ? `已升级至 Alight v${updateNotesModal.version}`
+                    : `新版本 v${updateNotesModal.version} 更新内容`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="bridge-guide-close"
+                aria-label="关闭更新说明"
+                onClick={() => setUpdateNotesModal(null)}
+              >
+                ×
+              </button>
+            </div>
+
+            <OverlayScrollbar className="bridge-guide-scroll">
+              <div className="bridge-guide-body">
+                <ReleaseNotesBody
+                  notes={updateNotesModal.notes}
+                  fallbackVersion={updateNotesModal.version}
+                  pubDate={updateNotesModal.pubDate}
+                />
+              </div>
+            </OverlayScrollbar>
+
+            <div className="modal-actions bridge-guide-foot">
+              {updateNotesModal.mode === "available" ? (
+                <>
+                  <button
+                    type="button"
+                    className="ctrl-btn"
+                    disabled={installingUpdate}
+                    onClick={() => setUpdateNotesModal(null)}
+                  >
+                    稍后再说
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={installingUpdate}
+                    onClick={() => void handleInstallUpdate()}
+                  >
+                    {installingUpdate
+                      ? updateProgress?.stage === "installing"
+                        ? "正在安装并重启…"
+                        : updateProgress?.total
+                        ? `下载 ${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
+                        : "更新中…"
+                      : "静默更新并重启"}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => setUpdateNotesModal(null)}
+                >
+                  我知道了
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

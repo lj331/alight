@@ -19,6 +19,7 @@ const SIZE_MAP = {
 
 const MODULE_ACCENTS: Record<string, string> = {
   "core-general": "#ff7348",
+  "core-dashboard": "#38bdf8",
   "core-appearance": "#a78bfa",
   "core-hotkeys": "#fb923c",
   "core-backup": "#38bdf8",
@@ -36,11 +37,18 @@ const MODULE_ACCENTS: Record<string, string> = {
   "bridge-arke": "#38bdf8",
   "bridge-tools3000": "#fb923c",
   "bridge-argus": "#f472b6",
+  "bridge-tailremote": "#38bdf8",
+  "bridge-mi-hyperconnect": "#f97316",
+  "cmd-network": "#38bdf8",
+  "cmd-bolt": "#f59e0b",
+  "cmd-display": "#60a5fa",
+  "cmd-send": "#f97316",
   "cmd-warning": "#f59e0b",
 };
 
 const MODULE_ACCENTS_LIGHT: Record<string, string> = {
   "core-general": "#ea580c",
+  "core-dashboard": "#0284c7",
   "core-appearance": "#7c3aed",
   "core-hotkeys": "#d97706",
   "core-backup": "#0284c7",
@@ -58,6 +66,12 @@ const MODULE_ACCENTS_LIGHT: Record<string, string> = {
   "bridge-arke": "#0284c7",
   "bridge-tools3000": "#ea580c",
   "bridge-argus": "#db2777",
+  "bridge-tailremote": "#0284c7",
+  "bridge-mi-hyperconnect": "#ea580c",
+  "cmd-network": "#0284c7",
+  "cmd-bolt": "#d97706",
+  "cmd-display": "#2563eb",
+  "cmd-send": "#ea580c",
   "cmd-warning": "#d97706",
 };
 
@@ -70,6 +84,17 @@ function renderIconSvg(key: string): React.ReactNode | null {
           <circle cx="12" cy="12" r="3" fill="currentColor" fillOpacity="0.16" />
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.09H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </>
+      );
+    case "core-dashboard":
+      return (
+        <>
+          <rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2" fill="currentColor" fillOpacity="0.2" />
+          <rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2" />
+          <rect x="13" y="3.5" width="7.5" height="4.5" rx="1.6" />
+          <rect x="13" y="10" width="7.5" height="10.5" rx="2" fill="currentColor" fillOpacity="0.14" />
+          <rect x="13" y="10" width="7.5" height="10.5" rx="2" />
+          <rect x="3.5" y="13" width="7.5" height="7.5" rx="2" />
         </>
       );
     case "core-appearance":
@@ -224,6 +249,55 @@ function renderIconSvg(key: string): React.ReactNode | null {
           <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" />
           <circle cx="12" cy="12" r="2.8" fill="currentColor" fillOpacity="0.25" />
           <circle cx="12" cy="12" r="2.8" />
+        </>
+      );
+    case "bridge-tailremote":
+      return (
+        <>
+          <rect x="3" y="4.5" width="18" height="12" rx="2.5" fill="currentColor" fillOpacity="0.14" />
+          <rect x="3" y="4.5" width="18" height="12" rx="2.5" />
+          <path d="M8.5 20h7M12 16.5V20" />
+          <path d="M8.5 10.5l2.2 2.2 4.8-4.4" />
+        </>
+      );
+    case "bridge-mi-hyperconnect":
+      return (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="4" fill="currentColor" fillOpacity="0.14" />
+          <rect x="3" y="4" width="18" height="16" rx="4" />
+          <path d="M7.5 10h9l-2.5-2.5" />
+          <path d="M16.5 14h-9l2.5 2.5" />
+        </>
+      );
+    case "cmd-network":
+      return (
+        <>
+          <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.13" />
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M3.8 12h16.4M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5s1.2-6.1 3.6-8.5z" />
+        </>
+      );
+    case "cmd-bolt":
+      return (
+        <>
+          <path d="M13 2.5L5.5 13h5.5l-1 8.5L18.5 11H13V2.5z" fill="currentColor" fillOpacity="0.16" />
+          <path d="M13 2.5L5.5 13h5.5l-1 8.5L18.5 11H13V2.5z" />
+        </>
+      );
+    case "cmd-display":
+      return (
+        <>
+          <rect x="3" y="4.5" width="18" height="12" rx="2" fill="currentColor" fillOpacity="0.14" />
+          <rect x="3" y="4.5" width="18" height="12" rx="2" />
+          <path d="M8 20h8M12 16.5V20" />
+        </>
+      );
+    case "cmd-send":
+      return (
+        <>
+          <path d="M21 3L10 14" />
+          <path d="M21 3l-7 18-4-7-7-4 18-7z" fill="currentColor" fillOpacity="0.14" />
+          <path d="M21 3l-7 18-4-7-7-4 18-7z" />
         </>
       );
 

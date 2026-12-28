@@ -20,6 +20,11 @@ import {
   isAsciiAbsolutePath,
   normalizeVhdxPath,
 } from "../../modules/private-vault";
+import {
+  DEFAULT_INPUT_METHOD_LABEL,
+  DEFAULT_INPUT_METHOD_OPTIONS,
+  normalizeDefaultInputMethod,
+} from "../../modules/sharedSettings";
 import type { WindowMaterial } from "../../types/command";
 import { ClashOverrideSetupPanel } from "../ClashOverrideSetupPanel";
 import { KiteCheckbox } from "../KiteControls";
@@ -111,6 +116,18 @@ const OPTIONAL_BRIDGES = [
     name: "Argus 监控",
     desc: "查看电脑负载与正在运行的程序",
   },
+  {
+    id: "bridge-tailremote",
+    key: "tailremote" as const,
+    name: "TailRemote 远控",
+    desc: "远程桌面直连、唤醒休眠设备与虚拟显示器",
+  },
+  {
+    id: "bridge-mi-hyperconnect",
+    key: "miHyperconnect" as const,
+    name: "小米互联",
+    desc: "小米设备快速互传文件与后台服务控制",
+  },
 ];
 
 function extractRecoveryKey(res: VaultJobResult): string | null {
@@ -185,8 +202,9 @@ export const WelcomeOnboardingPage: React.FC<WelcomeOnboardingPageProps> = ({
   const previewIsLight =
     themeMode === "light" || (themeMode === "system" && !systemDark);
   const toggleHasConflict = conflictIds.includes("core.toggle");
-  const defaultIme: DefaultInputMethod =
-    gen.defaultInputMethod === "zh" ? "zh" : "en";
+  const defaultIme: DefaultInputMethod = normalizeDefaultInputMethod(
+    gen.defaultInputMethod
+  );
 
   // --- Clash runtime status & override setup ---
   const [clashStatus, setClashStatus] = useState<ClashRuntimeStatus | null>(null);
@@ -804,33 +822,27 @@ export const WelcomeOnboardingPage: React.FC<WelcomeOnboardingPageProps> = ({
                   <div className="row-text">
                     <div className="row-title">打开搜索框默认输入法</div>
                     <div className="row-sub">
-                      每次呼出主搜索框时自动切换中英文输入状态，输入命令或算式更顺手
+                      每次呼出主搜索框时自动切换中英文输入状态，也可选择「关闭」保留输入法原有状态
                     </div>
                   </div>
                 </div>
                 <div className="seg-group">
-                  <button
-                    type="button"
-                    className={`seg-btn ${defaultIme === "en" ? "active" : ""}`}
-                    onClick={() => {
-                      if (defaultIme !== "en") {
-                        void onUpdateGeneral({ defaultInputMethod: "en" });
-                      }
-                    }}
-                  >
-                    英文
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${defaultIme === "zh" ? "active" : ""}`}
-                    onClick={() => {
-                      if (defaultIme !== "zh") {
-                        void onUpdateGeneral({ defaultInputMethod: "zh" });
-                      }
-                    }}
-                  >
-                    中文
-                  </button>
+                  {DEFAULT_INPUT_METHOD_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`seg-btn ${defaultIme === opt.value ? "active" : ""}`}
+                      onClick={() => {
+                        if (defaultIme !== opt.value) {
+                          void onUpdateGeneral({
+                            defaultInputMethod: opt.value,
+                          });
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -1100,7 +1112,7 @@ export const WelcomeOnboardingPage: React.FC<WelcomeOnboardingPageProps> = ({
                   {formatAcceleratorDisplay(gen.toggleHotkey || "Alt+Space")}
                 </span>
                 <span className="ob-summary-sub">
-                  默认输入法：{defaultIme === "zh" ? "中文" : "英文"}
+                  默认输入法：{DEFAULT_INPUT_METHOD_LABEL[defaultIme]}
                 </span>
               </div>
               <div className="ob-summary-card">

@@ -40,7 +40,12 @@ import {
   parseTodoQuickInput,
   tools3000BridgeModule,
 } from "../../modules/bridges/tools3000";
-import { FILE_SEARCH_ENGINE_FIELD } from "../../modules/sharedSettings";
+import {
+  DEFAULT_INPUT_METHOD_LABEL,
+  DEFAULT_INPUT_METHOD_OPTIONS,
+  FILE_SEARCH_ENGINE_FIELD,
+  normalizeDefaultInputMethod,
+} from "../../modules/sharedSettings";
 import {
   computeBackupIntervalHours,
   formatRecoveryKey48,
@@ -319,14 +324,14 @@ describe("quick-tools evaluator", () => {
 });
 
 describe("ModuleRegistry & command status", () => {
-  it("registers all 12 modules and 29 commands", () => {
+  it("registers all 14 modules and 41 commands", () => {
     const registry = new ModuleRegistry();
     registry.registerAll(ALL_MODULES);
-    expect(registry.getModules()).toHaveLength(12);
+    expect(registry.getModules()).toHaveLength(14);
     const totalCmds = registry
       .getModules()
       .reduce((acc, m) => acc + m.manifest.commands.length, 0);
-    expect(totalCmds).toBe(29);
+    expect(totalCmds).toBe(41);
   });
 
   it("pauses child commands when parent module is disabled", () => {
@@ -632,7 +637,7 @@ describe("Kite v2.1: bridges Arke error handling & Argus 5s cache", () => {
     expect(first[0].iconDataUrl).toBe("data:image/png;base64,ARGUS");
     expect(invokeNative).toHaveBeenCalledWith("argus_mcp_call", {
       toolName: "list_processes",
-      arguments: { limit: 150 },
+      arguments: { limit: 30, sortBy: "cpu" },
     });
 
     // Warm cache -> sync filtering at 0ms, canRunAsync false
@@ -1216,11 +1221,11 @@ describe("clash-rules helpers & quick routing", () => {
 });
 
 describe("versioning & changelog", () => {
-  it("updates APP_VERSION to 0.2.1 with categorized plain-Chinese changelog entries", () => {
-    expect(APP_VERSION).toBe("0.2.1");
+  it("updates APP_VERSION to 0.2.2 with categorized plain-Chinese changelog entries", () => {
+    expect(APP_VERSION).toBe("0.2.2");
     expect(PROJECT_GITHUB_URL).toBe("https://github.com/lj331/alight");
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(7);
-    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.1");
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(8);
+    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.2");
 
     const forbiddenJargon =
       /\b(Tauri|Cloak|BOM|WMI|UAC|IPC|settings\.json|vault\.json)\b|版本规则|双层仓库|二次构建/i;
@@ -1238,6 +1243,24 @@ describe("versioning & changelog", () => {
         }
       }
     }
+  });
+
+  it("supports en, zh, and off options for defaultInputMethod", () => {
+    expect(DEFAULT_INPUT_METHOD_OPTIONS.map((o) => o.value)).toEqual([
+      "en",
+      "zh",
+      "off",
+    ]);
+    expect(DEFAULT_INPUT_METHOD_LABEL).toEqual({
+      en: "英文",
+      zh: "中文",
+      off: "关闭",
+    });
+    expect(normalizeDefaultInputMethod("en")).toBe("en");
+    expect(normalizeDefaultInputMethod("zh")).toBe("zh");
+    expect(normalizeDefaultInputMethod("off")).toBe("off");
+    expect(normalizeDefaultInputMethod("invalid")).toBe("en");
+    expect(normalizeDefaultInputMethod(undefined)).toBe("en");
   });
 
   it("handles review edge cases for quick-tools radix, color, hl ranking, and guide examples", () => {

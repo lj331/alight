@@ -374,6 +374,8 @@ export const arkeBridgeModule: LauncherModule = {
       }
 
       const bridgeIcon = ctx.getBridgeIcon("bridge-arke");
+      const miEnabled =
+        ctx.settings.modules["bridge-mi-hyperconnect"]?.enabled === true;
       const hits = extractArkeSearchHits(raw);
       return hits.map(
         (hit, idx): ResultRowModel => ({
@@ -387,7 +389,7 @@ export const arkeBridgeModule: LauncherModule = {
           iconDataUrl: bridgeIcon,
           tagText: "文件",
           primaryActionLabel: "定位",
-          shiftActionLabel: "复制路径",
+          shiftActionLabel: miEnabled ? "小米发送" : "复制路径",
           onPrimaryAction: async () => {
             await ctx.hideLauncher();
             try {
@@ -401,9 +403,23 @@ export const arkeBridgeModule: LauncherModule = {
               ctx.showToast(`在 Arke 中打开失败：${msg}`, true);
             }
           },
-          onShiftAction: async () => {
-            await ctx.copyAndHide(hit.path, "已复制文件路径");
-          },
+          onShiftAction: miEnabled
+            ? async () => {
+                await ctx.hideLauncher();
+                try {
+                  const res = await ctx.invokeNative<{
+                    ok: boolean;
+                    message: string;
+                  }>("mi_hyperconnect_send_ui", { paths: [hit.path] });
+                  ctx.showHud(res.message, res.ok ? "success" : "warn");
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  ctx.showHud(`发送失败：${msg}`, "warn");
+                }
+              }
+            : async () => {
+                await ctx.copyAndHide(hit.path, "已复制文件路径");
+              },
         })
       );
     }

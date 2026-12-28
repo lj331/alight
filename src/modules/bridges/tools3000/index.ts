@@ -486,7 +486,10 @@ export const tools3000BridgeModule: LauncherModule = {
           tagText: hit.isDirectory ? "目录" : "文件",
           primaryActionLabel: "打开",
           secondaryActionLabel: "Arke 定位",
-          shiftActionLabel: "复制路径",
+          shiftActionLabel:
+            ctx.settings.modules["bridge-mi-hyperconnect"]?.enabled === true
+              ? "小米发送"
+              : "复制路径",
           onPrimaryAction: async () => {
             await ctx.hideLauncher();
             try {
@@ -517,9 +520,24 @@ export const tools3000BridgeModule: LauncherModule = {
               ctx.showToast(`定位失败：${msg}`, true);
             }
           },
-          onShiftAction: async () => {
-            await ctx.copyAndHide(hit.path, "已复制文件路径");
-          },
+          onShiftAction:
+            ctx.settings.modules["bridge-mi-hyperconnect"]?.enabled === true
+              ? async () => {
+                  await ctx.hideLauncher();
+                  try {
+                    const res = await ctx.invokeNative<{
+                      ok: boolean;
+                      message: string;
+                    }>("mi_hyperconnect_send_ui", { paths: [hit.path] });
+                    ctx.showHud(res.message, res.ok ? "success" : "warn");
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    ctx.showHud(`发送失败：${msg}`, "warn");
+                  }
+                }
+              : async () => {
+                  await ctx.copyAndHide(hit.path, "已复制文件路径");
+                },
         };
       });
     }
@@ -577,7 +595,7 @@ export const tools3000BridgeModule: LauncherModule = {
         iconDataUrl: bridgeIcon,
         tagText: "文档",
         primaryActionLabel: "打开",
-        secondaryActionLabel: "Arke定位",
+        secondaryActionLabel: "Arke 定位",
         shiftActionLabel: "复制路径",
         onPrimaryAction: async () => {
           await ctx.hideLauncher();

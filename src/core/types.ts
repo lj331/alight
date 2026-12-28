@@ -7,7 +7,7 @@ import type {
 
 export type MultiMonitorMode = "cursor" | "primary";
 export type IdleMemoryMode = "standby" | "zero";
-export type DefaultInputMethod = "en" | "zh";
+export type DefaultInputMethod = "en" | "zh" | "off";
 export type ThemeMode = "system" | "dark" | "light";
 export type CommandScope = "global" | "window";
 
@@ -33,6 +33,9 @@ export interface CoreGeneralSettings {
   defaultInputMethod: DefaultInputMethod;
   onboardingCompleted: boolean;
   showEmptyStateDashboard: boolean;
+  dashboardQuickModules: string[];
+  dashboardShowApps: boolean;
+  dashboardAppLimit: number;
   updateCheckAuto: boolean;
   updateMirrorPrefix: string;
   lastUpdateCheckAt?: number | null;
@@ -47,6 +50,12 @@ export interface UpdateCheckResult {
   pubDate: string | null;
   error: string | null;
   checkedAt: number;
+}
+
+export interface JustUpdatedInfo {
+  version: string;
+  notes?: string | null;
+  pubDate?: string | null;
 }
 
 export interface AppUsageEntry {
@@ -111,7 +120,7 @@ export interface BackupSnapshotEntry {
 
 export interface KitepackInspectResult {
   path: string;
-  format: "alight-backup" | "kite-backup" | "legacy-settings" | string;
+  format: "alight-backup" | "legacy-settings" | string;
   schemaVersion: number;
   appVersion: string;
   createdAt: string;
@@ -177,6 +186,66 @@ export interface BridgesStatus {
   arke: BridgeStatus;
   tools3000: BridgeStatus;
   argus: BridgeStatus;
+  tailremote: BridgeStatus;
+  miHyperconnect: BridgeStatus;
+}
+
+export interface TailremotePeer {
+  name: string;
+  meta: string;
+  url: string;
+}
+
+export interface TailremoteStatusPayload {
+  installed: boolean;
+  running: boolean;
+  ready: boolean;
+  device: string;
+  version: string;
+  url: string;
+  directUrl: string;
+  directEnabled: boolean;
+  sessions: string[];
+  sessionCount: number;
+  isRelayed: boolean;
+  relayRegions: string[];
+  peers: TailremotePeer[];
+  hints: string[];
+  actions: string[];
+  error: string | null;
+}
+
+export interface TailremoteActionResult {
+  ok: boolean;
+  message: string;
+  stdout: string;
+  stderr: string;
+}
+
+export interface MiHyperconnectQuickStatus {
+  installed: boolean;
+  running: boolean;
+  receiveDir: string;
+}
+
+export interface MiHyperconnectStatusPayload {
+  installed: boolean;
+  running: boolean;
+  deviceName: string;
+  receiveDir: string;
+  error: string | null;
+}
+
+export interface MiToggleResult {
+  ok: boolean;
+  running: boolean;
+  message: string;
+}
+
+export interface MiSendResult {
+  ok: boolean;
+  fileCount: number;
+  message: string;
 }
 
 export interface ScriptCommandEntry {
@@ -309,6 +378,12 @@ export interface ResultRowModel {
   onShiftAction?: () => void | Promise<void>;
   onAdminAction?: () => void | Promise<void>;
   onTabComplete?: () => void | Promise<void>;
+  /** Nested secondary actions shown inside a collapsible drawer (expanded with → / Tab / click). */
+  children?: ResultRowModel[];
+  /** Auto-expand nested children (e.g., when a sub-filter keyword is typed). */
+  defaultExpanded?: boolean;
+  /** Temporary sync loading row replaced automatically once async results for the same module arrive. */
+  isPlaceholder?: boolean;
 }
 
 export interface ScriptOutputPayload {

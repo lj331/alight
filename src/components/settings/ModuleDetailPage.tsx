@@ -42,6 +42,7 @@ import { OverlayScrollbar } from "../OverlayScrollbar";
 import { KiteSelect } from "../KiteSelect";
 import { KiteSlider } from "../KiteControls";
 import { KiteTooltip } from "../KiteTooltip";
+import { BRIDGE_USAGE_GUIDES } from "./bridgeGuides";
 import { CommandSettingRow } from "./CommandSettingRow";
 import {
   DEFAULT_APP_SHORTCUTS,
@@ -315,6 +316,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
 
   const [clashState, setClashState] = useState<ClashStatePayload | null>(null);
   const [showClashScriptSetup, setShowClashScriptSetup] = useState(false);
+  const [showBridgeGuide, setShowBridgeGuide] = useState(false);
 
   useEffect(() => {
     setShowAddEngine(false);
@@ -330,6 +332,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
     setPresetMode("output");
     setConnectorInput("");
     setShowClashScriptSetup(false);
+    setShowBridgeGuide(false);
     if (modId === "mod-clash-rules") {
       invoke<ClashStatePayload>("clash_get_state")
         .then((st) => setClashState(st))
@@ -346,6 +349,10 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
       ? bridgesStatus?.tools3000 ?? null
       : modId === "bridge-argus"
       ? bridgesStatus?.argus ?? null
+      : modId === "bridge-tailremote"
+      ? bridgesStatus?.tailremote ?? null
+      : modId === "bridge-mi-hyperconnect"
+      ? bridgesStatus?.miHyperconnect ?? null
       : null;
 
   const handleActionButton = async (actionId?: string) => {
@@ -392,6 +399,31 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
           arguments: {},
         });
         onShowToast("Argus 连接正常", "ok");
+      } else if (modId === "bridge-tailremote") {
+        const res = await invoke<{ installed: boolean; running: boolean }>(
+          "tailremote_quick_status",
+          { full: false }
+        );
+        onShowToast(
+          !res.installed
+            ? "未检测到 TailRemote 程序"
+            : res.running
+            ? "TailRemote 运行中，连接正常"
+            : "已检测到 TailRemote（当前未运行）",
+          res.installed ? "ok" : "warn"
+        );
+      } else if (modId === "bridge-mi-hyperconnect") {
+        const res = await invoke<{ installed: boolean; running: boolean }>(
+          "mi_hyperconnect_quick_status"
+        );
+        onShowToast(
+          !res.installed
+            ? "未检测到小米互联轻量版程序"
+            : res.running
+            ? "小米互联后台服务运行中"
+            : "已检测到小米互联轻量版（当前未运行）",
+          res.installed ? "ok" : "warn"
+        );
       }
       await onRefreshBridges();
     } catch (err) {
@@ -402,15 +434,21 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
     }
   };
 
-  const handleOpenArke = async () => {
-    try {
-      await invoke("open_arke_ui");
-      onShowToast("正在打开 Arke", "ok");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      onShowToast(`打开 Arke 失败：${msg}`, "warn");
-    }
-  };
+  const activeBridgeGuide =
+    mod.manifest.group === "bridge" ? BRIDGE_USAGE_GUIDES[modId] ?? null : null;
+
+  useEffect(() => {
+    if (!showBridgeGuide) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowBridgeGuide(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [showBridgeGuide]);
 
   const handleRefreshFxClick = async () => {
     if (busyAction) return;
@@ -2229,29 +2267,115 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
             <button
               type="button"
               className="ctrl-btn"
-              style={{ height: "25px", fontSize: "11.5px", padding: "0 10px" }}
               disabled={busyAction === "test_bridge"}
               onClick={() => void handleTestBridge()}
             >
               {busyAction === "test_bridge" ? "测试中…" : "测试连接"}
             </button>
-            {modId === "bridge-arke" && (
+            {activeBridgeGuide && (
               <button
                 type="button"
                 className="ctrl-btn"
-                style={{
-                  height: "25px",
-                  fontSize: "11.5px",
-                  padding: "0 10px",
-                }}
-                onClick={() => void handleOpenArke()}
+                onClick={() => setShowBridgeGuide(true)}
               >
-                打开 Arke
+                使用说明
               </button>
             )}
           </div>
         )}
       </div>
+
+      {showBridgeGuide && activeBridgeGuide && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bridge-guide-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowBridgeGuide(false);
+            }
+          }}
+        >
+          <div className="modal-box bridge-guide-modal">
+            <div className="bridge-guide-head">
+              <div className="bridge-guide-head-lead">
+                <ModuleIcon
+                  iconKey={modId}
+                  dataUrl={getBridgeIconUrl(modId, bridgesStatus)}
+                  size="sm"
+                  tile
+                />
+                <h3 id="bridge-guide-title">{mod.manifest.name} 使用说明</h3>
+              </div>
+              <button
+                type="button"
+                className="bridge-guide-close"
+                aria-label="关闭使用说明"
+                onClick={() => setShowBridgeGuide(false)}
+              >
+                ×
+              </button>
+            </div>
+
+            <OverlayScrollbar className="bridge-guide-scroll">
+              <div className="bridge-guide-body">
+                <p className="bridge-guide-summary">{activeBridgeGuide.summary}</p>
+
+                <div className="bridge-guide-section">
+                  <div className="bridge-guide-sec-title">可用命令</div>
+                  <div className="bridge-guide-list">
+                    {activeBridgeGuide.commands.map((cmd) => (
+                      <div key={cmd.trigger} className="bridge-guide-item">
+                        <div className="bridge-guide-item-head">
+                          <code className="bridge-guide-cmd">{cmd.trigger}</code>
+                          <span className="bridge-guide-item-title">{cmd.title}</span>
+                        </div>
+                        <div className="bridge-guide-item-desc">{cmd.detail}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {activeBridgeGuide.integrations.length > 0 && (
+                  <div className="bridge-guide-section">
+                    <div className="bridge-guide-sec-title">与其他功能的联动</div>
+                    <div className="bridge-guide-list">
+                      {activeBridgeGuide.integrations.map((it) => (
+                        <div key={it.area} className="bridge-guide-item">
+                          <div className="bridge-guide-item-title">{it.area}</div>
+                          <div className="bridge-guide-item-desc">{it.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeBridgeGuide.tips.length > 0 && (
+                  <div className="bridge-guide-section">
+                    <div className="bridge-guide-sec-title">使用提示</div>
+                    <ul className="bridge-guide-tips">
+                      {activeBridgeGuide.tips.map((tip, i) => (
+                        <li key={i}>{tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </OverlayScrollbar>
+
+            <div className="modal-actions bridge-guide-foot">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setShowBridgeGuide(false)}
+              >
+                我知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {!moduleEnabled && (
         <div className="paused-banner">

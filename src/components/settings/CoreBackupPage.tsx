@@ -112,11 +112,7 @@ export const CoreBackupPage: React.FC<CoreBackupPageProps> = ({
         parts.push(`使用频次 ${info.usageCount} 条`);
       }
       const formatLabel =
-        info.format === "alight-backup"
-          ? ".alightpack"
-          : info.format === "kite-backup"
-            ? ".kitepack"
-            : "旧版配置文件";
+        info.format === "alight-backup" ? ".alightpack" : "配置文件";
       const localTip = backup.preserveLocalPaths
         ? "已开启「保留本机专属路径」，不会覆盖当前设备的桥接路径与同步目录。"
         : "未开启「保留本机专属路径」，将按备份包内路径完整覆盖。";
@@ -167,7 +163,7 @@ export const CoreBackupPage: React.FC<CoreBackupPageProps> = ({
     ]
   );
 
-  // Tauri native drag-and-drop listener for .kitepack / settings.json
+  // Tauri native drag-and-drop listener for .alightpack / settings.json
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     try {
@@ -184,17 +180,10 @@ export const CoreBackupPage: React.FC<CoreBackupPageProps> = ({
             const first = event.payload.paths?.[0];
             if (first) {
               const lower = first.toLowerCase();
-              if (
-                lower.endsWith(".alightpack") ||
-                lower.endsWith(".kitepack") ||
-                lower.endsWith(".json")
-              ) {
+              if (lower.endsWith(".alightpack") || lower.endsWith(".json")) {
                 void promptRestoreFromPath(first);
               } else {
-                onShowToast(
-                  "请拖入 .alightpack（兼容旧 .kitepack）或旧版配置文件",
-                  "warn"
-                );
+                onShowToast("请拖入 .alightpack 备份包或配置文件", "warn");
               }
             }
           }
@@ -458,7 +447,7 @@ export const CoreBackupPage: React.FC<CoreBackupPageProps> = ({
         </div>
       </div>
 
-      {/* Card 2: Local .kitepack */}
+      {/* Card 2: Local .alightpack */}
       <div className="group-label">
         <span>本地备份包</span>
         <span style={{ fontWeight: 400, color: "var(--text-3)" }}>
@@ -470,7 +459,7 @@ export const CoreBackupPage: React.FC<CoreBackupPageProps> = ({
           <div className="backup-drop-text">
             <div className="row-title">导出或拖入备份文件</div>
             <div className="row-sub">
-              将 .alightpack（兼容旧 .kitepack）备份包直接拖到这里就能预览内容，确认后再恢复，恢复前会自动留一份旧配置
+              将 .alightpack 备份包直接拖到这里就能预览内容，确认后再恢复，恢复前会自动留一份旧配置
             </div>
           </div>
           <div className="backup-drop-actions">

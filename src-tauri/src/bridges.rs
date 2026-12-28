@@ -10,19 +10,34 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ,
+    REG_SZ,
+};
 use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
 use windows::Win32::UI::Shell::{
-    SHEmptyRecycleBinW, ShellExecuteW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+    DragQueryFileW, SHEmptyRecycleBinW, ShellExecuteW, HDROP, SHERB_NOCONFIRMATION,
+    SHERB_NOPROGRESSUI, SHERB_NOSOUND,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -714,6 +729,8 @@ pub struct BridgesStatus {
     pub arke: BridgeStatus,
     pub tools3000: BridgeStatus,
     pub argus: BridgeStatus,
+    pub tailremote: BridgeStatus,
+    pub mi_hyperconnect: BridgeStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -881,14 +898,360 @@ fn read_binary_override(app: &AppHandle, module_id: &str) -> Option<String> {
     }
 }
 
-fn resolve_binary_path(app: &AppHandle, module_id: &str, candidates: &[PathBuf]) -> Option<PathBuf> {
-    if let Some(ov) = read_binary_override(app, module_id) {
-        let p = PathBuf::from(&ov);
-        if p.is_file() {
-            return Some(p);
+struct BridgeSpec {
+    module_id: &'static str,
+    label: &'static str,
+    process_names: &'static [&'static str],
+    resolve_sibling: Option<&'static str>,
+    icon_sibling: Option<&'static str>,
+}
+
+const SPEC_ARKE: BridgeSpec = BridgeSpec {
+    module_id: "bridge-arke",
+    label: "arke.exe",
+    process_names: &["arke.exe"],
+    resolve_sibling: None,
+    icon_sibling: None,
+};
+
+const SPEC_TOOLS3000: BridgeSpec = BridgeSpec {
+    module_id: "bridge-tools3000",
+    label: "tools3000-cli.exe",
+    process_names: &["tools3000-cli.exe", "Tools3000.exe"],
+    resolve_sibling: Some("tools3000-cli.exe"),
+    icon_sibling: Some("Tools3000.exe"),
+};
+
+const SPEC_ARGUS: BridgeSpec = BridgeSpec {
+    module_id: "bridge-argus",
+    label: "argus.exe",
+    process_names: &["argus.exe", "argus-admin.exe"],
+    resolve_sibling: Some("argus.exe"),
+    icon_sibling: None,
+};
+
+const SPEC_TAILREMOTE: BridgeSpec = BridgeSpec {
+    module_id: "bridge-tailremote",
+    label: "TailRemote.exe",
+    process_names: &["TailRemote.exe", "tailremote.exe"],
+    resolve_sibling: None,
+    icon_sibling: None,
+};
+
+const SPEC_MI_HYPERCONNECT: BridgeSpec = BridgeSpec {
+    module_id: "bridge-mi-hyperconnect",
+    label: "mi-hyperconnect.exe",
+    process_names: &["mi-hyperconnect.exe"],
+    resolve_sibling: None,
+    icon_sibling: None,
+};
+
+fn bridge_path_cache_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("bridge-paths-cache.json"))
+}
+
+fn bridge_path_cache() -> &'static RwLock<Option<HashMap<String, String>>> {
+    static CACHE: OnceLock<RwLock<Option<HashMap<String, String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn get_cached_bridge_path(app: &AppHandle, module_id: &str) -> Option<PathBuf> {
+    if let Ok(guard) = bridge_path_cache().read() {
+        if let Some(map) = guard.as_ref() {
+            return map.get(module_id).map(PathBuf::from).filter(|p| p.is_file());
         }
     }
-    candidates.iter().find(|p| p.is_file()).cloned()
+    let loaded: HashMap<String, String> = bridge_path_cache_file(app)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(strip_utf8_bom(&raw)).ok())
+        .unwrap_or_default();
+    let hit = loaded.get(module_id).map(PathBuf::from).filter(|p| p.is_file());
+    if let Ok(mut guard) = bridge_path_cache().write() {
+        if guard.is_none() {
+            *guard = Some(loaded);
+        }
+    }
+    hit
+}
+
+fn save_cached_bridge_path(app: &AppHandle, module_id: &str, path: &Path) {
+    let path_str = path.to_string_lossy().to_string();
+    let snapshot = {
+        let mut guard = bridge_path_cache()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(|| {
+            bridge_path_cache_file(app)
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|raw| {
+                    serde_json::from_str::<HashMap<String, String>>(strip_utf8_bom(&raw)).ok()
+                })
+                .unwrap_or_default()
+        });
+        if map.get(module_id).map(|v| v.as_str()) == Some(path_str.as_str()) {
+            return;
+        }
+        map.insert(module_id.to_string(), path_str);
+        map.clone()
+    };
+    if let Some(file) = bridge_path_cache_file(app) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
+            let _ = crate::util::atomic_write_bytes(&file, &bytes);
+        }
+    }
+}
+
+fn resolve_target_from_matched_exe(found_exe: PathBuf, spec: &BridgeSpec) -> Option<PathBuf> {
+    if !found_exe.is_file() {
+        return None;
+    }
+    if let Some(sib_name) = spec.resolve_sibling {
+        let file_name_lower = found_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        if file_name_lower == sib_name.to_ascii_lowercase() {
+            return Some(found_exe);
+        }
+        let sib_path = found_exe.parent()?.join(sib_name);
+        if sib_path.is_file() {
+            return Some(sib_path);
+        }
+        return None;
+    }
+    Some(found_exe)
+}
+
+fn query_process_image_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _guard = HandleGuard(handle);
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        if QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok()
+            && size > 0
+        {
+            let s = String::from_utf16_lossy(&buf[..size as usize]);
+            let p = PathBuf::from(s);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn find_running_process_exe_path(exe_names: &[&str]) -> Option<PathBuf> {
+    let targets: Vec<String> = exe_names
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut fallback_hit: Option<(usize, PathBuf)> = None;
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return None;
+        };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let _guard = HandleGuard(snapshot);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_err() {
+            return None;
+        }
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+            if let Some(rank) = targets.iter().position(|t| t == &name) {
+                if let Some(path) = query_process_image_path(entry.th32ProcessID) {
+                    if rank == 0 {
+                        return Some(path);
+                    }
+                    if fallback_hit.as_ref().is_none_or(|(r, _)| rank < *r) {
+                        fallback_hit = Some((rank, path));
+                    }
+                }
+            }
+            if Process32NextW(snapshot, &mut entry).is_err() {
+                break;
+            }
+        }
+    }
+    fallback_hit.map(|(_, p)| p)
+}
+
+fn parse_run_registry_exe_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe_str = if let Some(after_quote) = trimmed.strip_prefix('"') {
+        after_quote.split('"').next()?.trim()
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            trimmed[..pos + 4].trim()
+        } else {
+            trimmed.split_whitespace().next()?.trim()
+        }
+    };
+    if exe_str.is_empty() {
+        return None;
+    }
+    // Expand simple %VAR% references if present
+    let mut expanded = exe_str.to_string();
+    while let Some(start) = expanded.find('%') {
+        let rest = &expanded[start + 1..];
+        let Some(end_rel) = rest.find('%') else {
+            break;
+        };
+        let key = &rest[..end_rel];
+        let Ok(val) = std::env::var(key) else {
+            break;
+        };
+        expanded.replace_range(start..=start + 1 + end_rel, &val);
+    }
+    Some(PathBuf::from(expanded))
+}
+
+fn find_hkcu_run_exe_path(exe_names: &[&str]) -> Option<PathBuf> {
+    let targets: Vec<String> = exe_names.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        struct RegKeyGuard(HKEY);
+        impl Drop for RegKeyGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = vec![0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let mut val_type = 0u32;
+            let mut data_buf = vec![0u8; 2048];
+            let mut data_len = data_buf.len() as u32;
+            let status = RegEnumValueW(
+                hkey,
+                index,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut val_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            );
+            if status.is_err() {
+                break;
+            }
+            index += 1;
+            if val_type != REG_SZ.0 && val_type != REG_EXPAND_SZ.0 {
+                continue;
+            }
+            let u16_len = (data_len as usize) / 2;
+            let wide: Vec<u16> = data_buf[..u16_len * 2]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&c| c != 0)
+                .collect();
+            let raw = String::from_utf16_lossy(&wide);
+            if let Some(p) = parse_run_registry_exe_path(&raw) {
+                let fname = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if targets.contains(&fname) && p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_bridge_binary_with_source(
+    app: &AppHandle,
+    spec: &BridgeSpec,
+    candidates: &[PathBuf],
+) -> Option<(PathBuf, &'static str)> {
+    // 1. Manual override in settings
+    if let Some(ov) = read_binary_override(app, spec.module_id) {
+        let p = PathBuf::from(&ov);
+        if p.is_file() {
+            return Some((p, "override"));
+        }
+        return None;
+    }
+
+    // 2. Currently running process (handles portable installs automatically)
+    if let Some(running_exe) = find_running_process_exe_path(spec.process_names) {
+        if let Some(target) = resolve_target_from_matched_exe(running_exe, spec) {
+            save_cached_bridge_path(app, spec.module_id, &target);
+            return Some((target, "process"));
+        }
+    }
+
+    // 3. Previously discovered path cache
+    if let Some(cached) = get_cached_bridge_path(app, spec.module_id) {
+        return Some((cached, "cache"));
+    }
+
+    // 4. Static installation candidates + PATH
+    if let Some(found) = candidates.iter().find(|p| p.is_file()).cloned() {
+        return Some((found, "static"));
+    }
+
+    // 5. HKCU Run startup entries (finds autostarted portable apps even when not running)
+    if let Some(reg_exe) = find_hkcu_run_exe_path(spec.process_names) {
+        if let Some(target) = resolve_target_from_matched_exe(reg_exe, spec) {
+            save_cached_bridge_path(app, spec.module_id, &target);
+            return Some((target, "registry"));
+        }
+    }
+
+    None
+}
+
+fn resolve_bridge_binary(
+    app: &AppHandle,
+    spec: &BridgeSpec,
+    candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    resolve_bridge_binary_with_source(app, spec, candidates).map(|(p, _)| p)
 }
 
 fn arke_candidates() -> Vec<PathBuf> {
@@ -921,15 +1284,62 @@ fn argus_candidates() -> Vec<PathBuf> {
     list
 }
 
+fn push_path_env_candidates(list: &mut Vec<PathBuf>, exe_names: &[&str]) {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(';').filter(|s| !s.trim().is_empty()) {
+            let base = PathBuf::from(dir.trim());
+            for name in exe_names {
+                list.push(base.join(name));
+            }
+        }
+    }
+}
+
+fn tailremote_candidates() -> Vec<PathBuf> {
+    let mut list = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local);
+        list.push(base.join("TailRemote").join("TailRemote.exe"));
+        list.push(base.join("Programs").join("TailRemote").join("TailRemote.exe"));
+    }
+    list.push(PathBuf::from(r"C:\Program Files\TailRemote\TailRemote.exe"));
+    push_path_env_candidates(&mut list, &["tailremote.exe", "TailRemote.exe"]);
+    list
+}
+
+fn mi_hyperconnect_candidates() -> Vec<PathBuf> {
+    let mut list = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local);
+        list.push(
+            base.join("Programs")
+                .join("MiHyperConnectLite")
+                .join("mi-hyperconnect.exe"),
+        );
+        list.push(
+            base.join("aurum807")
+                .join("mi-hyperconnect-lite")
+                .join("mi-hyperconnect.exe"),
+        );
+        list.push(
+            base.join("MiHyperConnectLite")
+                .join("mi-hyperconnect.exe"),
+        );
+    }
+    list.push(PathBuf::from(
+        r"C:\Program Files\MiHyperConnectLite\mi-hyperconnect.exe",
+    ));
+    push_path_env_candidates(&mut list, &["mi-hyperconnect.exe"]);
+    list
+}
+
 fn status_for(
     app: &AppHandle,
-    module_id: &str,
+    spec: &BridgeSpec,
     candidates: Vec<PathBuf>,
-    label: &str,
-    prefer_sibling_exe: Option<&str>,
 ) -> BridgeStatus {
     let icon_for = |resolved: &Path| -> Option<String> {
-        if let Some(sib_name) = prefer_sibling_exe {
+        if let Some(sib_name) = spec.icon_sibling {
             if let Some(sib) = resolved.parent().map(|d| d.join(sib_name)).filter(|p| p.is_file()) {
                 if let Some(url) = scanner::extract_exe_icon_data_url(&sib) {
                     return Some(url);
@@ -939,7 +1349,7 @@ fn status_for(
         scanner::extract_exe_icon_data_url(resolved)
     };
 
-    if let Some(ov) = read_binary_override(app, module_id) {
+    if let Some(ov) = read_binary_override(app, spec.module_id) {
         let p = PathBuf::from(&ov);
         if p.is_file() {
             let icon_data_url = icon_for(&p);
@@ -953,43 +1363,45 @@ fn status_for(
         return BridgeStatus {
             found: false,
             path: ov,
-            detail: format!("自定义 {label} 路径不存在"),
+            detail: format!("自定义 {} 路径不存在", spec.label),
             icon_data_url: None,
         };
     }
-    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+    if let Some((found, source)) = resolve_bridge_binary_with_source(app, spec, &candidates) {
         let icon_data_url = icon_for(&found);
+        let detail = match source {
+            "process" => "已通过运行进程自动识别",
+            "cache" => "已使用自动识别缓存路径",
+            "registry" => "已通过开机自启项自动识别",
+            _ => "已自动检测到程序路径",
+        };
         return BridgeStatus {
             found: true,
             path: found.to_string_lossy().to_string(),
-            detail: "已自动检测到安装目录".into(),
+            detail: detail.into(),
             icon_data_url,
         };
     }
     BridgeStatus {
         found: false,
         path: String::new(),
-        detail: format!("未检测到 {label}，可在下方手动指定路径"),
+        detail: format!("未检测到 {}，可在下方手动指定路径", spec.label),
         icon_data_url: None,
     }
 }
 
 pub fn detect_bridges_status(app: &AppHandle) -> BridgesStatus {
     BridgesStatus {
-        arke: status_for(app, "bridge-arke", arke_candidates(), "arke.exe", None),
-        tools3000: status_for(
-            app,
-            "bridge-tools3000",
-            tools3000_candidates(),
-            "tools3000-cli.exe",
-            Some("Tools3000.exe"),
-        ),
-        argus: status_for(app, "bridge-argus", argus_candidates(), "argus.exe", None),
+        arke: status_for(app, &SPEC_ARKE, arke_candidates()),
+        tools3000: status_for(app, &SPEC_TOOLS3000, tools3000_candidates()),
+        argus: status_for(app, &SPEC_ARGUS, argus_candidates()),
+        tailremote: status_for(app, &SPEC_TAILREMOTE, tailremote_candidates()),
+        mi_hyperconnect: status_for(app, &SPEC_MI_HYPERCONNECT, mi_hyperconnect_candidates()),
     }
 }
 
 pub fn open_arke_ui(app: &AppHandle) -> Result<(), String> {
-    let exe = resolve_binary_path(app, "bridge-arke", &arke_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_ARKE, &arke_candidates())
         .ok_or_else(|| "未检测到 Arke，请在设置中配置路径。".to_string())?;
     scanner::launch_lnk_path(&exe.to_string_lossy())
 }
@@ -1019,7 +1431,7 @@ fn arke_api_with_exe(exe: &Path, request: &Value) -> Result<Value, String> {
 }
 
 pub fn arke_api(app: &AppHandle, request: Value) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-arke", &arke_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_ARKE, &arke_candidates())
         .ok_or_else(|| "未检测到 Arke，请在设置中配置路径或安装 Arke。".to_string())?;
     arke_api_with_exe(&exe, &request)
 }
@@ -1065,7 +1477,7 @@ pub fn open_in_arke_or_explorer(
     };
 
     if should_open_folder_with_arke(app) {
-        if let Some(arke_exe) = resolve_binary_path(app, "bridge-arke", &arke_candidates()) {
+        if let Some(arke_exe) = resolve_bridge_binary(app, &SPEC_ARKE, &arke_candidates()) {
             let arke_req = if select_file && !resolved.is_dir() {
                 if let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) {
                     Some(json!({
@@ -1118,7 +1530,7 @@ pub fn open_in_arke_or_explorer(
 }
 
 pub fn tools3000_todo(app: &AppHandle, args: Vec<String>) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-tools3000", &tools3000_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_TOOLS3000, &tools3000_candidates())
         .ok_or_else(|| "未检测到 Tools3000 CLI，请在设置中配置路径。".to_string())?;
     let mut full_args: Vec<String> = vec!["todo".into(), "--json".into()];
     full_args.extend(args);
@@ -1142,7 +1554,7 @@ pub fn tools3000_todo(app: &AppHandle, args: Vec<String>) -> Result<Value, Strin
 }
 
 pub fn tools3000_status(app: &AppHandle) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-tools3000", &tools3000_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_TOOLS3000, &tools3000_candidates())
         .ok_or_else(|| "未检测到 Tools3000 CLI，请在设置中配置路径。".to_string())?;
     let args = ["status", "--no-start", "--json"];
     let res = run_with_timeout(&exe, &args, None, Duration::from_millis(2000))?;
@@ -1288,7 +1700,7 @@ pub fn tools3000_file_search(
     limit: Option<u32>,
     both: Option<bool>,
 ) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-tools3000", &tools3000_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_TOOLS3000, &tools3000_candidates())
         .ok_or_else(|| "未检测到 Tools3000 CLI，请在设置中配置路径。".to_string())?;
     let lim = limit.unwrap_or(25).clamp(1, 50).to_string();
     let q = query.trim().to_string();
@@ -1305,7 +1717,7 @@ pub fn tools3000_content_search(
     query: String,
     limit: Option<u32>,
 ) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-tools3000", &tools3000_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_TOOLS3000, &tools3000_candidates())
         .ok_or_else(|| "未检测到 Tools3000 CLI，请在设置中配置路径。".to_string())?;
     let lim = limit.unwrap_or(10).clamp(1, 50).to_string();
     let args = [
@@ -1325,7 +1737,7 @@ pub fn argus_mcp_call(
     tool_name: String,
     arguments: Value,
 ) -> Result<Value, String> {
-    let exe = resolve_binary_path(app, "bridge-argus", &argus_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_ARGUS, &argus_candidates())
         .ok_or_else(|| "未检测到 Argus，请在设置中配置路径。".to_string())?;
 
     let mut child = Command::new(&exe)
@@ -1491,12 +1903,975 @@ pub fn argus_mcp_call(
 }
 
 pub fn open_argus_ui(app: &AppHandle) -> Result<(), String> {
-    let exe = resolve_binary_path(app, "bridge-argus", &argus_candidates())
+    let exe = resolve_bridge_binary(app, &SPEC_ARGUS, &argus_candidates())
         .ok_or_else(|| "未检测到 Argus，请在设置中配置路径。".to_string())?;
     Command::new(&exe)
         .spawn()
         .map_err(|e| format!("打开 Argus 主界面失败：{e}"))?;
     Ok(())
+}
+
+// =============================================================================
+// TailRemote Bridge (CLI + local port probe; never reads local.key)
+// =============================================================================
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TailremotePeer {
+    pub name: String,
+    pub meta: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailremoteStatusPayload {
+    pub installed: bool,
+    pub running: bool,
+    pub ready: bool,
+    pub device: String,
+    pub version: String,
+    pub url: String,
+    pub direct_url: String,
+    pub direct_enabled: bool,
+    pub sessions: Vec<String>,
+    pub session_count: usize,
+    pub is_relayed: bool,
+    pub relay_regions: Vec<String>,
+    pub peers: Vec<TailremotePeer>,
+    pub hints: Vec<String>,
+    pub actions: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl TailremoteStatusPayload {
+    fn not_installed() -> Self {
+        Self {
+            installed: false,
+            running: false,
+            ready: false,
+            device: String::new(),
+            version: String::new(),
+            url: String::new(),
+            direct_url: String::new(),
+            direct_enabled: false,
+            sessions: Vec::new(),
+            session_count: 0,
+            is_relayed: false,
+            relay_regions: Vec::new(),
+            peers: Vec::new(),
+            hints: Vec::new(),
+            actions: Vec::new(),
+            error: Some("未检测到 TailRemote 程序".into()),
+        }
+    }
+
+    fn installed_stopped() -> Self {
+        Self {
+            installed: true,
+            running: false,
+            ready: false,
+            device: String::new(),
+            version: String::new(),
+            url: String::new(),
+            direct_url: String::new(),
+            direct_enabled: false,
+            sessions: Vec::new(),
+            session_count: 0,
+            is_relayed: false,
+            relay_regions: Vec::new(),
+            peers: Vec::new(),
+            hints: Vec::new(),
+            actions: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailremoteActionResult {
+    pub ok: bool,
+    pub message: String,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn parse_tailremote_peer_line(line: &str) -> Option<TailremotePeer> {
+    let body = line.trim().strip_prefix("- ")?.trim();
+    let url_pos = body.rfind("https://")?;
+    let url = body[url_pos..].trim().to_string();
+    let before_url = body[..url_pos].trim_end();
+    let before_url = before_url.strip_suffix(':').unwrap_or(before_url).trim();
+    if let (Some(lp), Some(rp)) = (before_url.find('('), before_url.rfind(')')) {
+        if lp < rp {
+            let name = before_url[..lp].trim().to_string();
+            let meta = before_url[lp + 1..rp].trim().to_string();
+            if !name.is_empty() && !url.is_empty() {
+                return Some(TailremotePeer { name, meta, url });
+            }
+        }
+    }
+    let name = if before_url.is_empty() {
+        url.clone()
+    } else {
+        before_url.to_string()
+    };
+    Some(TailremotePeer {
+        name,
+        meta: String::new(),
+        url,
+    })
+}
+
+pub fn parse_tailremote_status_output(
+    stdout: &str,
+    stderr: &str,
+    ok: bool,
+) -> TailremoteStatusPayload {
+    let combined = if stderr.trim().is_empty() {
+        stdout.to_string()
+    } else if stdout.trim().is_empty() {
+        stderr.to_string()
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+
+    let mut payload = TailremoteStatusPayload::installed_stopped();
+    let mut section = "";
+    let mut saw_not_running = false;
+
+    for raw_line in combined.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            section = "";
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Status:") {
+            let val = rest.trim().to_ascii_lowercase();
+            if val.contains("not running") {
+                saw_not_running = true;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Device:") {
+            payload.device = rest.trim().to_string();
+            section = "";
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Version:") {
+            payload.version = rest.trim().to_string();
+            section = "";
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("URL:") {
+            let val = rest.trim();
+            if !val.eq_ignore_ascii_case("none") && !val.starts_with('(') {
+                payload.url = val.to_string();
+            }
+            section = "";
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Direct:") {
+            let val = rest.trim();
+            let lower = val.to_ascii_lowercase();
+            payload.direct_enabled =
+                !lower.starts_with("off") && !lower.starts_with("disabled") && !lower.is_empty();
+            if let Some(pos) = val.find("http://").or_else(|| val.find("https://")) {
+                let candidate = val[pos..].split_whitespace().next().unwrap_or("");
+                payload.direct_url = candidate
+                    .trim_end_matches(|c: char| matches!(c, ')' | ',' | ';'))
+                    .to_string();
+            }
+            section = if payload.direct_enabled { "direct" } else { "" };
+            continue;
+        }
+        if trimmed == "Sessions:" {
+            section = "sessions";
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Sessions:") {
+            let val = rest.trim();
+            if !val.eq_ignore_ascii_case("none") {
+                if let Ok(n) = val.parse::<usize>() {
+                    payload.session_count = n;
+                }
+            }
+            section = "";
+            continue;
+        }
+        if trimmed == "Peers:" {
+            section = "peers";
+            continue;
+        }
+        if trimmed.starts_with("Peers:") {
+            section = "";
+            continue;
+        }
+        if trimmed == "Hints:" {
+            section = "hints";
+            continue;
+        }
+        if trimmed == "Action required:" {
+            section = "actions";
+            continue;
+        }
+        if trimmed.starts_with("Help:") || trimmed.starts_with("LastError:") {
+            section = "";
+            continue;
+        }
+
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            let item = item.trim();
+            match section {
+                "direct" => {
+                    if payload.direct_url.is_empty()
+                        && (item.starts_with("http://") || item.starts_with("https://"))
+                    {
+                        payload.direct_url = item.to_string();
+                    }
+                }
+                "sessions" => {
+                    payload.sessions.push(item.to_string());
+                    let lower = item.to_ascii_lowercase();
+                    if let Some(pos) = lower.find("relay:") {
+                        payload.is_relayed = true;
+                        let tail = &item[pos + 6..];
+                        let region: String = tail
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .collect();
+                        if !region.is_empty() && !payload.relay_regions.contains(&region) {
+                            payload.relay_regions.push(region);
+                        }
+                    }
+                }
+                "peers" => {
+                    if let Some(peer) = parse_tailremote_peer_line(trimmed) {
+                        payload.peers.push(peer);
+                    }
+                }
+                "hints" => {
+                    if item.to_ascii_lowercase().contains("derp")
+                        || item.to_ascii_lowercase().contains("relayed")
+                    {
+                        payload.is_relayed = true;
+                    }
+                    payload.hints.push(item.to_string());
+                }
+                "actions" => {
+                    payload.actions.push(item.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !payload.sessions.is_empty() {
+        payload.session_count = payload.sessions.len();
+    }
+    payload.running = ok && !saw_not_running;
+    payload.ready = payload.running && payload.actions.is_empty();
+    payload
+}
+
+pub fn validate_tailremote_wake_target(raw: &str) -> Result<String, String> {
+    let target = raw.trim();
+    if target.is_empty() {
+        return Err("请输入要唤醒的设备名或 MAC 地址。".into());
+    }
+    if target.len() > 128 {
+        return Err("设备名或 MAC 地址过长。".into());
+    }
+    if target.starts_with('-') {
+        return Err("设备名或 MAC 地址不能以横杠开头。".into());
+    }
+    if !target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+    {
+        return Err("设备名或 MAC 地址包含不支持的字符。".into());
+    }
+    Ok(target.to_string())
+}
+
+fn is_local_port_open(port: u16, timeout_ms: u64) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).is_ok()
+}
+
+#[derive(Default)]
+struct TailremoteCacheState {
+    payload: Option<TailremoteStatusPayload>,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+}
+
+fn tailremote_status_cache() -> &'static Mutex<TailremoteCacheState> {
+    static CACHE: OnceLock<Mutex<TailremoteCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(TailremoteCacheState::default()))
+}
+
+fn invalidate_tailremote_cache() {
+    let mut guard = tailremote_status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.payload = None;
+    guard.fetched_at = None;
+}
+
+pub fn tailremote_quick_status(app: &AppHandle, full: bool) -> TailremoteStatusPayload {
+    let Some(exe) = resolve_bridge_binary(app, &SPEC_TAILREMOTE, &tailremote_candidates()) else {
+        invalidate_tailremote_cache();
+        return TailremoteStatusPayload::not_installed();
+    };
+    let port_open = is_local_port_open(17581, 100);
+    let running = port_open || is_process_running_by_name("TailRemote.exe");
+    if !running {
+        invalidate_tailremote_cache();
+        return TailremoteStatusPayload::installed_stopped();
+    }
+
+    if !full {
+        let mut should_refresh = false;
+        let snapshot = {
+            let mut guard = tailremote_status_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let stale = guard
+                .fetched_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(45));
+            if stale && !guard.refreshing {
+                guard.refreshing = true;
+                should_refresh = true;
+            }
+            guard.payload.clone()
+        };
+        if should_refresh {
+            let exe_clone = exe.clone();
+            std::thread::Builder::new()
+                .name("alight-tr-cache-refresh".into())
+                .spawn(move || {
+                    let result = run_with_timeout(&exe_clone, &["status"], None, Duration::from_secs(8));
+                    let mut guard = tailremote_status_cache()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.refreshing = false;
+                    if let Ok(res) = result {
+                        let parsed = parse_tailremote_status_output(&res.stdout, &res.stderr, res.ok);
+                        guard.payload = Some(parsed);
+                        guard.fetched_at = Some(Instant::now());
+                    }
+                })
+                .ok();
+        }
+        if let Some(mut cached) = snapshot {
+            cached.installed = true;
+            cached.running = true;
+            return cached;
+        }
+        let mut fast = TailremoteStatusPayload::installed_stopped();
+        fast.running = true;
+        fast.ready = true;
+        return fast;
+    }
+
+    // full == true: serve fresh cache immediately (<20s) to avoid 4s CLI stall
+    {
+        let guard = tailremote_status_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (Some(cached), Some(at)) = (&guard.payload, guard.fetched_at) {
+            if at.elapsed() < Duration::from_secs(20) {
+                return cached.clone();
+            }
+        }
+    }
+
+    match run_with_timeout(&exe, &["status"], None, Duration::from_secs(8)) {
+        Ok(res) => {
+            let parsed = parse_tailremote_status_output(&res.stdout, &res.stderr, res.ok);
+            let mut guard = tailremote_status_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.payload = Some(parsed.clone());
+            guard.fetched_at = Some(Instant::now());
+            guard.refreshing = false;
+            parsed
+        }
+        Err(err) => {
+            let mut p = TailremoteStatusPayload::installed_stopped();
+            p.running = running;
+            p.error = Some(err);
+            p
+        }
+    }
+}
+
+pub fn tailremote_action(
+    app: &AppHandle,
+    action: &str,
+    arg: Option<String>,
+) -> Result<TailremoteActionResult, String> {
+    let exe = resolve_bridge_binary(app, &SPEC_TAILREMOTE, &tailremote_candidates())
+        .ok_or_else(|| "未检测到 TailRemote，请在设置中配置路径。".to_string())?;
+
+    let (args, timeout, ok_msg, fail_prefix): (Vec<String>, Duration, &'static str, &'static str) =
+        match action {
+            "start" => (
+                vec!["start".into()],
+                Duration::from_secs(10),
+                "TailRemote 已启动",
+                "启动 TailRemote 失败",
+            ),
+            "stop" => (
+                vec!["stop".into()],
+                Duration::from_secs(5),
+                "TailRemote 已停止",
+                "停止 TailRemote 失败",
+            ),
+            "direct_on" => (
+                vec!["direct".into(), "on".into()],
+                Duration::from_secs(5),
+                "已开启局域网直连模式",
+                "开启局域网直连失败",
+            ),
+            "direct_off" => (
+                vec!["direct".into(), "off".into()],
+                Duration::from_secs(5),
+                "已关闭局域网直连模式",
+                "关闭局域网直连失败",
+            ),
+            "direct_rotate" => (
+                vec!["direct".into(), "rotate-token".into()],
+                Duration::from_secs(5),
+                "已轮换局域网直连口令",
+                "轮换局域网直连口令失败",
+            ),
+            "display_add" => (
+                vec!["display".into(), "add".into()],
+                Duration::from_secs(8),
+                "已创建虚拟显示器",
+                "创建虚拟显示器失败",
+            ),
+            "display_remove" => (
+                vec!["display".into(), "remove".into()],
+                Duration::from_secs(8),
+                "已移除虚拟显示器",
+                "移除虚拟显示器失败",
+            ),
+            "wake" => {
+                let target = validate_tailremote_wake_target(arg.as_deref().unwrap_or(""))?;
+                (
+                    vec!["wake".into(), target],
+                    Duration::from_secs(6),
+                    "已发送远程唤醒指令",
+                    "发送远程唤醒失败",
+                )
+            }
+            _ => return Err("不支持的 TailRemote 操作。".into()),
+        };
+
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let res = run_with_timeout(&exe, &arg_refs, None, timeout)?;
+    if matches!(
+        action,
+        "start" | "stop" | "direct_on" | "direct_off" | "direct_rotate"
+    ) {
+        invalidate_tailremote_cache();
+    }
+    let detail = if !res.stderr.trim().is_empty() {
+        res.stderr.trim().to_string()
+    } else {
+        res.stdout.trim().to_string()
+    };
+    let message = if res.ok {
+        ok_msg.to_string()
+    } else if detail.is_empty() {
+        fail_prefix.to_string()
+    } else {
+        format!("{fail_prefix}：{detail}")
+    };
+    Ok(TailremoteActionResult {
+        ok: res.ok,
+        message,
+        stdout: res.stdout,
+        stderr: res.stderr,
+    })
+}
+
+pub fn tailremote_toggle_host(app: &AppHandle) -> Result<TailremoteActionResult, String> {
+    let st = tailremote_quick_status(app, false);
+    if !st.installed {
+        return Err("未检测到 TailRemote，请在设置中配置路径。".into());
+    }
+    tailremote_action(app, if st.running { "stop" } else { "start" }, None)
+}
+
+pub fn tailremote_toggle_direct(app: &AppHandle) -> Result<TailremoteActionResult, String> {
+    let st = tailremote_quick_status(app, true);
+    if !st.installed {
+        return Err("未检测到 TailRemote，请在设置中配置路径。".into());
+    }
+    if !st.running {
+        return Err("TailRemote 被控端未运行，请先启动被控端。".into());
+    }
+    tailremote_action(
+        app,
+        if st.direct_enabled {
+            "direct_off"
+        } else {
+            "direct_on"
+        },
+        None,
+    )
+}
+
+pub fn open_tailremote_ui(app: &AppHandle) -> Result<(), String> {
+    let exe = resolve_bridge_binary(app, &SPEC_TAILREMOTE, &tailremote_candidates())
+        .ok_or_else(|| "未检测到 TailRemote，请在设置中配置路径。".to_string())?;
+    Command::new(&exe)
+        .spawn()
+        .map_err(|e| format!("打开 TailRemote 主界面失败：{e}"))?;
+    Ok(())
+}
+
+// =============================================================================
+// Mi HyperConnect Lite Bridge (config metadata + process snapshot; no credentials)
+// =============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiHyperconnectQuickStatus {
+    pub installed: bool,
+    pub running: bool,
+    pub receive_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiHyperconnectStatusPayload {
+    pub installed: bool,
+    pub running: bool,
+    pub device_name: String,
+    pub receive_dir: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiToggleResult {
+    pub ok: bool,
+    pub running: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiSendResult {
+    pub ok: bool,
+    pub file_count: usize,
+    pub message: String,
+}
+
+struct HandleGuard(HANDLE);
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct ClipboardGuard;
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+fn is_process_running_by_name(target_exe: &str) -> bool {
+    let target_lower = target_exe.to_ascii_lowercase();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let _guard = HandleGuard(snapshot);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_err() {
+            return false;
+        }
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if name.to_ascii_lowercase() == target_lower {
+                return true;
+            }
+            if Process32NextW(snapshot, &mut entry).is_err() {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn parse_mi_config_metadata(raw_json: &str) -> (String, String) {
+    let Ok(val) = serde_json::from_str::<Value>(strip_utf8_bom(raw_json)) else {
+        return (String::new(), String::new());
+    };
+    let receive_dir = val
+        .get("receive_dir")
+        .or_else(|| val.get("receiveDir"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let device_name = val
+        .get("device_name")
+        .or_else(|| val.get("deviceName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    (device_name, receive_dir)
+}
+
+fn read_mi_config_metadata() -> (String, String) {
+    let mut cfg_candidates = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let base = PathBuf::from(appdata)
+            .join("aurum807")
+            .join("mi-hyperconnect-lite");
+        cfg_candidates.push(base.join("config").join("config.json"));
+        cfg_candidates.push(base.join("config.json"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local)
+            .join("aurum807")
+            .join("mi-hyperconnect-lite");
+        cfg_candidates.push(base.join("config").join("config.json"));
+        cfg_candidates.push(base.join("config.json"));
+    }
+    let fallback_dir = std::env::var("USERPROFILE")
+        .ok()
+        .map(|u| {
+            PathBuf::from(u)
+                .join("Downloads")
+                .join("MiHyperConnect")
+                .to_string_lossy()
+                .to_string()
+        })
+        .unwrap_or_default();
+    for path in cfg_candidates {
+        if let Ok(text) = fs::read_to_string(&path) {
+            let (dev, dir) = parse_mi_config_metadata(&text);
+            return (dev, if dir.is_empty() { fallback_dir } else { dir });
+        }
+    }
+    (String::new(), fallback_dir)
+}
+
+fn resolve_mi_receive_dir() -> String {
+    read_mi_config_metadata().1
+}
+
+pub fn extract_existing_paths_from_text(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim().trim_matches('"').trim();
+        if trimmed.len() < 3 || trimmed.len() > 1024 {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        if p.exists() && seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn read_clipboard_file_paths() -> Vec<String> {
+    const CF_UNICODETEXT_ID: u32 = 13;
+    const CF_HDROP_ID: u32 = 15;
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return Vec::new();
+        }
+        let _guard = ClipboardGuard;
+
+        if let Ok(hdrop_handle) = GetClipboardData(CF_HDROP_ID) {
+            if !hdrop_handle.0.is_null() {
+                let hdrop = HDROP(hdrop_handle.0);
+                let count = DragQueryFileW(hdrop, u32::MAX, None);
+                if count > 0 && count <= 256 {
+                    let mut paths = Vec::new();
+                    for idx in 0..count {
+                        let len = DragQueryFileW(hdrop, idx, None);
+                        if len == 0 || len > 32768 {
+                            continue;
+                        }
+                        let mut buf = vec![0u16; (len + 1) as usize];
+                        let copied = DragQueryFileW(hdrop, idx, Some(&mut buf));
+                        if copied > 0 {
+                            let s = String::from_utf16_lossy(&buf[..copied as usize]);
+                            if Path::new(&s).exists() {
+                                paths.push(s);
+                            }
+                        }
+                    }
+                    if !paths.is_empty() {
+                        return paths;
+                    }
+                }
+            }
+        }
+
+        if let Ok(text_handle) = GetClipboardData(CF_UNICODETEXT_ID) {
+            if !text_handle.0.is_null() {
+                let hmem = windows::Win32::Foundation::HGLOBAL(text_handle.0);
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    let max_units = 64 * 1024usize;
+                    let wide_ptr = ptr as *const u16;
+                    while len < max_units && *wide_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(wide_ptr, len);
+                    let text = String::from_utf16_lossy(slice);
+                    let _ = GlobalUnlock(hmem);
+                    return extract_existing_paths_from_text(&text);
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub fn mi_hyperconnect_quick_status(app: &AppHandle) -> MiHyperconnectQuickStatus {
+    let installed = resolve_bridge_binary(
+        app,
+        &SPEC_MI_HYPERCONNECT,
+        &mi_hyperconnect_candidates(),
+    )
+    .is_some();
+    let running = installed && is_process_running_by_name("mi-hyperconnect.exe");
+    let receive_dir = resolve_mi_receive_dir();
+    MiHyperconnectQuickStatus {
+        installed,
+        running,
+        receive_dir,
+    }
+}
+
+pub fn mi_hyperconnect_status(app: &AppHandle) -> MiHyperconnectStatusPayload {
+    let (device_name, receive_dir) = read_mi_config_metadata();
+    let installed = resolve_bridge_binary(
+        app,
+        &SPEC_MI_HYPERCONNECT,
+        &mi_hyperconnect_candidates(),
+    )
+    .is_some();
+    if !installed {
+        return MiHyperconnectStatusPayload {
+            installed: false,
+            running: false,
+            device_name,
+            receive_dir,
+            error: Some("未检测到小米互联轻量版程序".into()),
+        };
+    }
+
+    // Fast local snapshot (<5ms); never spawn `--status` cold mDNS scan
+    // which can list unrelated LAN phones and miss paired devices.
+    let running = is_process_running_by_name("mi-hyperconnect.exe");
+    MiHyperconnectStatusPayload {
+        installed: true,
+        running,
+        device_name,
+        receive_dir,
+        error: None,
+    }
+}
+
+pub fn mi_hyperconnect_toggle_auto(app: &AppHandle) -> Result<MiToggleResult, String> {
+    let running = is_process_running_by_name("mi-hyperconnect.exe");
+    mi_hyperconnect_toggle_daemon(app, !running)
+}
+
+pub fn mi_hyperconnect_toggle_daemon(app: &AppHandle, start: bool) -> Result<MiToggleResult, String> {
+    let exe = resolve_bridge_binary(
+        app,
+        &SPEC_MI_HYPERCONNECT,
+        &mi_hyperconnect_candidates(),
+    )
+    .ok_or_else(|| "未检测到小米互联轻量版，请在设置中配置路径。".to_string())?;
+
+    let currently_running = is_process_running_by_name("mi-hyperconnect.exe");
+    if start {
+        if currently_running {
+            return Ok(MiToggleResult {
+                ok: true,
+                running: true,
+                message: "小米互联后台服务已在运行".into(),
+            });
+        }
+        Command::new(&exe)
+            .arg("--daemon")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动小米互联后台服务失败：{e}"))?;
+        std::thread::sleep(Duration::from_millis(320));
+        let now_running = is_process_running_by_name("mi-hyperconnect.exe");
+        return Ok(MiToggleResult {
+            ok: now_running,
+            running: now_running,
+            message: if now_running {
+                "已启动小米互联后台服务".into()
+            } else {
+                "小米互联后台服务启动未确认，请打开设置检查".into()
+            },
+        });
+    }
+
+    if !currently_running {
+        return Ok(MiToggleResult {
+            ok: true,
+            running: false,
+            message: "小米互联后台服务未在运行".into(),
+        });
+    }
+
+    let _ = Command::new("taskkill.exe")
+        .args(["/IM", "mi-hyperconnect.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < deadline {
+        if !is_process_running_by_name("mi-hyperconnect.exe") {
+            return Ok(MiToggleResult {
+                ok: true,
+                running: false,
+                message: "已停止小米互联后台服务".into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/IM", "mi-hyperconnect.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    std::thread::sleep(Duration::from_millis(180));
+    let still_running = is_process_running_by_name("mi-hyperconnect.exe");
+    Ok(MiToggleResult {
+        ok: !still_running,
+        running: still_running,
+        message: if still_running {
+            "未能停止小米互联后台服务".into()
+        } else {
+            "已停止小米互联后台服务".into()
+        },
+    })
+}
+
+pub fn mi_hyperconnect_send_ui(
+    app: &AppHandle,
+    paths: Option<Vec<String>>,
+) -> Result<MiSendResult, String> {
+    let exe = resolve_bridge_binary(
+        app,
+        &SPEC_MI_HYPERCONNECT,
+        &mi_hyperconnect_candidates(),
+    )
+    .ok_or_else(|| "未检测到小米互联轻量版，请在设置中配置路径。".to_string())?;
+
+    let target_paths = match paths {
+        Some(list) if list.iter().any(|p| !p.trim().is_empty()) => {
+            let valid: Vec<String> = list
+                .into_iter()
+                .map(|p| p.trim().trim_matches('"').to_string())
+                .filter(|p| !p.is_empty() && Path::new(p).exists())
+                .collect();
+            if valid.is_empty() {
+                return Err("指定的文件或文件夹不存在。".into());
+            }
+            valid
+        }
+        _ => read_clipboard_file_paths(),
+    };
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--send-ui");
+    for p in &target_paths {
+        cmd.arg(p);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("打开小米互联发送窗口失败：{e}"))?;
+
+    let file_count = target_paths.len();
+    let message = if file_count > 0 {
+        format!("已带入 {file_count} 个项目，请在窗口中选择接收设备")
+    } else {
+        "已打开小米互联发送窗口".into()
+    };
+    Ok(MiSendResult {
+        ok: true,
+        file_count,
+        message,
+    })
+}
+
+pub fn mi_hyperconnect_open_settings(app: &AppHandle) -> Result<(), String> {
+    let exe = resolve_bridge_binary(
+        app,
+        &SPEC_MI_HYPERCONNECT,
+        &mi_hyperconnect_candidates(),
+    )
+    .ok_or_else(|| "未检测到小米互联轻量版，请在设置中配置路径。".to_string())?;
+    Command::new(&exe)
+        .arg("--settings")
+        .spawn()
+        .map_err(|e| format!("打开小米互联设置失败：{e}"))?;
+    Ok(())
+}
+
+pub fn mi_hyperconnect_open_receive_dir(app: &AppHandle) -> Result<(), String> {
+    let dir = resolve_mi_receive_dir();
+    if dir.is_empty() {
+        return Err("未能确定小米互联接收目录。".into());
+    }
+    let dir_path = Path::new(&dir);
+    if !dir_path.exists() {
+        let _ = fs::create_dir_all(dir_path);
+    }
+    open_in_arke_or_explorer(app, dir, false)
 }
 
 pub fn run_system_action(app: &AppHandle, action_id: &str) -> Result<String, String> {
@@ -1573,7 +2948,7 @@ fn parse_script_metadata(path: &Path) -> ScriptCommandEntry {
                 rest.trim()
             } else if let Some(rest) = trimmed.strip_prefix("::") {
                 rest.trim()
-            } else if trimmed.len() >= 3 && trimmed[..3].eq_ignore_ascii_case("rem") {
+            } else if trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("rem")) {
                 let after = &trimmed[3..];
                 if after.is_empty() || after.starts_with(char::is_whitespace) {
                     after.trim()
@@ -2123,5 +3498,141 @@ mod tests {
         assert_eq!(format_tools3000_cli_error(custom, ""), "自定义原因");
 
         assert_eq!(format_tools3000_cli_error("", "连接失败"), "连接失败");
+    }
+
+    #[test]
+    fn parse_tailremote_status_running_relayed_and_peers() {
+        let out = r#"
+Device:   WorkPC
+Version:  2.5.1
+URL:      https://workpc.tail.ts.net:7443
+Direct:   on (http://192.168.1.20:7443)
+Sessions:
+  - 1920x1080, 60fps, HEVC, relay:hkg, connected, frames=120
+Peers:
+  - HomeMac (macos, online, direct 12ms): https://homemac.tail.ts.net:7443
+Hints:
+  - Active session is relayed via DERP (hkg).
+"#;
+        let parsed = parse_tailremote_status_output(out, "", true);
+        assert!(parsed.running);
+        assert!(parsed.ready);
+        assert_eq!(parsed.device, "WorkPC");
+        assert_eq!(parsed.version, "2.5.1");
+        assert_eq!(parsed.url, "https://workpc.tail.ts.net:7443");
+        assert!(parsed.direct_enabled);
+        assert_eq!(parsed.direct_url, "http://192.168.1.20:7443");
+        assert_eq!(parsed.session_count, 1);
+        assert!(parsed.is_relayed);
+        assert_eq!(parsed.relay_regions, vec!["hkg".to_string()]);
+        assert_eq!(parsed.peers.len(), 1);
+        assert_eq!(parsed.peers[0].name, "HomeMac");
+        assert_eq!(parsed.peers[0].url, "https://homemac.tail.ts.net:7443");
+    }
+
+    #[test]
+    fn parse_tailremote_status_stopped_keeps_peers() {
+        let err = r#"
+Status:   Not running
+Peers:
+  - DeskPC (windows, online, direct 5ms): https://deskpc.tail.ts.net:7443
+Action required:
+  - TailRemote is not running. Run `tailremote start`.
+"#;
+        let parsed = parse_tailremote_status_output("", err, false);
+        assert!(!parsed.running);
+        assert!(!parsed.ready);
+        assert_eq!(parsed.peers.len(), 1);
+        assert_eq!(parsed.peers[0].name, "DeskPC");
+        assert_eq!(parsed.actions.len(), 1);
+    }
+
+    #[test]
+    fn validate_tailremote_wake_target_guards_input() {
+        assert_eq!(validate_tailremote_wake_target("home-pc").unwrap(), "home-pc");
+        assert_eq!(
+            validate_tailremote_wake_target("AA:BB:CC:DD:EE:FF").unwrap(),
+            "AA:BB:CC:DD:EE:FF"
+        );
+        assert!(validate_tailremote_wake_target("").is_err());
+        assert!(validate_tailremote_wake_target("--help").is_err());
+        assert!(validate_tailremote_wake_target("pc & calc").is_err());
+    }
+
+    #[test]
+    fn parse_mi_config_metadata_and_extract_paths_work() {
+        let cfg = r#"{"receive_dir":"D:\\Downloads\\Mi","device_name":"Work-PC"}"#;
+        let (dev, dir) = parse_mi_config_metadata(cfg);
+        assert_eq!(dev, "Work-PC");
+        assert_eq!(dir, r"D:\Downloads\Mi");
+
+        let (empty_dev, empty_dir) = parse_mi_config_metadata("not-json");
+        assert!(empty_dev.is_empty());
+        assert!(empty_dir.is_empty());
+
+        let temp_file = std::env::temp_dir().join(format!(
+            "alight-mi-path-test-{}.txt",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(&temp_file, "ok").unwrap();
+        let text = format!("\"{}\"\nC:\\definitely-missing-xyz-999.txt\n", temp_file.display());
+        let extracted = extract_existing_paths_from_text(&text);
+        let _ = fs::remove_file(&temp_file);
+        assert_eq!(extracted.len(), 1);
+    }
+
+    #[test]
+    fn parse_script_metadata_handles_multibyte_utf8_at_byte_3_without_panic() {
+        let temp_file = std::env::temp_dir().join(format!(
+            "alight-utf8-bat-test-{}.bat",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // "é" (2 bytes) + "中" (3 bytes) places byte index 3 inside a UTF-8 char
+        fs::write(&temp_file, "é中文测试\r\nREM @title 正常标题\r\n").unwrap();
+        let entry = parse_script_metadata(&temp_file);
+        let _ = fs::remove_file(&temp_file);
+        assert_eq!(entry.title, "正常标题");
+    }
+
+    #[test]
+    fn parse_tailremote_multiline_direct_urls() {
+        let out = r#"
+Device:   WorkPC
+Version:  2.5.1
+Status:   Ready
+URL:      https://workpc.tail.ts.net:7443
+Direct:   enabled (port 7444)
+  - http://192.168.1.100:7444/t/ABC123
+  - http://100.75.1.10:7444/t/ABC123
+Sessions: none
+Peers:
+  - HomePC (online): https://homepc.tail.ts.net:7443
+"#;
+        let parsed = parse_tailremote_status_output(out, "", true);
+        assert!(parsed.running);
+        assert!(parsed.ready);
+        assert!(parsed.direct_enabled);
+        assert_eq!(parsed.direct_url, "http://192.168.1.100:7444/t/ABC123");
+        assert_eq!(parsed.peers.len(), 1);
+        assert_eq!(parsed.peers[0].name, "HomePC");
+    }
+
+    #[test]
+    fn parse_run_registry_exe_path_handles_quoted_and_unquoted() {
+        assert_eq!(
+            parse_run_registry_exe_path(r#""E:\Tools\mi-hyperconnect-win64\mi-hyperconnect.exe" --daemon"#),
+            Some(PathBuf::from(r"E:\Tools\mi-hyperconnect-win64\mi-hyperconnect.exe"))
+        );
+        assert_eq!(
+            parse_run_registry_exe_path(r"C:\Program Files\TailRemote\TailRemote.exe --headless"),
+            Some(PathBuf::from(r"C:\Program Files\TailRemote\TailRemote.exe"))
+        );
+        assert_eq!(parse_run_registry_exe_path("   "), None);
     }
 }

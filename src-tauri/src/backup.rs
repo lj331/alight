@@ -16,7 +16,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 const KITEPACK_FORMAT: &str = "alight-backup";
-const LEGACY_KITEPACK_FORMAT: &str = "kite-backup";
 const KITEPACK_SCHEMA_VERSION: u32 = 1;
 const SCRIPT_EXTS: &[&str] = &["ps1", "bat", "cmd", "py"];
 
@@ -309,7 +308,7 @@ fn parse_kitepack_file(path: &Path) -> Result<(String, KitepackPayload), String>
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if fmt == KITEPACK_FORMAT || fmt == LEGACY_KITEPACK_FORMAT {
+    if fmt == KITEPACK_FORMAT {
         let payload: KitepackPayload = serde_json::from_value(val)
             .map_err(|e| format!("解析备份包内容失败：{e}"))?;
         return Ok((fmt, payload));
@@ -343,7 +342,7 @@ fn parse_kitepack_file(path: &Path) -> Result<(String, KitepackPayload), String>
         return Ok(("legacy-settings".to_string(), payload));
     }
 
-    Err("无法识别的备份文件格式，请选择 .alightpack、.kitepack 或 settings.json。".into())
+    Err("无法识别的备份文件格式，请选择 .alightpack 或 settings.json。".into())
 }
 
 pub fn prune_old_snapshots(dir: &Path, keep: usize) -> usize {
@@ -360,8 +359,7 @@ pub fn prune_old_snapshots(dir: &Path, keep: usize) -> usize {
             }
             let name = p.file_name()?.to_str()?;
             let is_alight = name.starts_with("alight-backup-") && name.ends_with(".alightpack");
-            let is_legacy = name.starts_with("kite-backup-") && name.ends_with(".kitepack");
-            if !is_alight && !is_legacy {
+            if !is_alight {
                 return None;
             }
             let mtime = e
@@ -581,7 +579,7 @@ pub fn list_backup_snapshots(app: &AppHandle) -> Vec<BackupSnapshotEntry> {
             continue;
         };
         let lower_name = name.to_ascii_lowercase();
-        if !lower_name.ends_with(".alightpack") && !lower_name.ends_with(".kitepack") {
+        if !lower_name.ends_with(".alightpack") {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -626,9 +624,9 @@ pub fn delete_backup_snapshot(app: &AppHandle, target_path: &str) -> Result<(), 
     let is_pack = target_canon
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("alightpack") || e.eq_ignore_ascii_case("kitepack"));
+        .is_some_and(|e| e.eq_ignore_ascii_case("alightpack"));
     if !is_pack {
-        return Err("只能删除 .alightpack 或 .kitepack 快照文件。".into());
+        return Err("只能删除 .alightpack 快照文件。".into());
     }
     fs::remove_file(&target_canon).map_err(|e| format!("删除快照失败：{e}"))?;
     Ok(())
@@ -719,11 +717,10 @@ pub fn restore_kitepack(
                 "standby".to_string()
             };
             let idle_minutes = next_settings.core.general.idle_destroy_minutes.clamp(1, 60);
-            let default_ime = if next_settings.core.general.default_input_method == "zh" {
-                "zh".to_string()
-            } else {
-                "en".to_string()
-            };
+            let default_ime = crate::settings::normalize_default_input_method(
+                &next_settings.core.general.default_input_method,
+            )
+            .to_string();
             next_settings.core.general.launch_at_startup = current.core.general.launch_at_startup;
             next_settings.core.general.multi_monitor_mode = mode.clone();
             next_settings.core.general.idle_memory_mode = idle_mode.clone();
@@ -913,12 +910,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("alight_backup_prune_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         for i in 1..=5 {
-            let ext = if i % 2 == 0 {
-                format!("alight-backup-2026120{i}-000000.alightpack")
-            } else {
-                format!("kite-backup-2026120{i}-000000.kitepack")
-            };
-            let p = dir.join(ext);
+            let p = dir.join(format!("alight-backup-2026120{i}-000000.alightpack"));
             fs::write(&p, b"{}").unwrap();
             std::thread::sleep(std::time::Duration::from_millis(15));
         }

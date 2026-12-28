@@ -28,6 +28,10 @@ export function getBridgeIconUrl(
     return bridgeStatus?.tools3000?.iconDataUrl;
   }
   if (moduleId === "bridge-argus") return bridgeStatus?.argus?.iconDataUrl;
+  if (moduleId === "bridge-tailremote")
+    return bridgeStatus?.tailremote?.iconDataUrl;
+  if (moduleId === "bridge-mi-hyperconnect")
+    return bridgeStatus?.miHyperconnect?.iconDataUrl;
   return undefined;
 }
 

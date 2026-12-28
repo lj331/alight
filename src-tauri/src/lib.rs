@@ -19,7 +19,11 @@ use backup::{
     BackupSnapshotEntry, KitepackInspectResult, KitepackRestoreResult, SnapshotCreatedResult,
     SyncFolderSuggestion,
 };
-use bridges::{BridgesStatus, ScriptCommandEntry, ScriptRunResult, ShellStreamState, Tools3000SearchState};
+use bridges::{
+    BridgesStatus, MiHyperconnectQuickStatus, MiHyperconnectStatusPayload, MiSendResult,
+    MiToggleResult, ScriptCommandEntry, ScriptRunResult, ShellStreamState,
+    TailremoteActionResult, TailremoteStatusPayload, Tools3000SearchState,
+};
 use clash::{
     ClashInitOverrideResult, ClashMutationResult, ClashOverrideOptions, ClashReloadResult,
     ClashRuntimeStatus, ClashStatePayload, ClashToggleResult,
@@ -170,11 +174,8 @@ fn update_core_general(
         "standby".to_string()
     };
     let idle_minutes = general.idle_destroy_minutes.clamp(1, 60);
-    let default_ime = if general.default_input_method == "zh" {
-        "zh".to_string()
-    } else {
-        "en".to_string()
-    };
+    let default_ime =
+        settings::normalize_default_input_method(&general.default_input_method).to_string();
 
     next.core.general.launch_at_startup = general.launch_at_startup;
     next.core.general.hide_on_blur = general.hide_on_blur;
@@ -186,6 +187,10 @@ fn update_core_general(
     next.core.general.default_input_method = default_ime.clone();
     next.core.general.onboarding_completed = general.onboarding_completed;
     next.core.general.show_empty_state_dashboard = general.show_empty_state_dashboard;
+    next.core.general.dashboard_quick_modules =
+        settings::normalize_dashboard_quick_modules(&general.dashboard_quick_modules);
+    next.core.general.dashboard_show_apps = general.dashboard_show_apps;
+    next.core.general.dashboard_app_limit = general.dashboard_app_limit.clamp(1, 8);
     next.core.general.update_check_auto = general.update_check_auto;
     next.core.general.update_mirror_prefix = general.update_mirror_prefix.trim().to_string();
     next.core.general.dismissed_update_version = general
@@ -969,6 +974,11 @@ fn get_update_status(app: AppHandle) -> Option<UpdateCheckResult> {
 }
 
 #[tauri::command]
+fn take_just_updated_info(app: AppHandle) -> Option<updater::JustUpdatedInfo> {
+    updater::take_just_updated_info(&app)
+}
+
+#[tauri::command]
 async fn install_app_update(app: AppHandle) -> Result<(), String> {
     updater::install_update(&app).await
 }
@@ -1210,6 +1220,80 @@ async fn argus_mcp_call(
 #[tauri::command]
 fn open_argus_ui(app: AppHandle) -> Result<(), String> {
     bridges::open_argus_ui(&app)
+}
+
+#[tauri::command]
+async fn tailremote_quick_status(
+    app: AppHandle,
+    full: Option<bool>,
+) -> Result<TailremoteStatusPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        bridges::tailremote_quick_status(&app, full.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("查询 TailRemote 状态任务异常：{e}"))
+}
+
+#[tauri::command]
+async fn tailremote_action(
+    app: AppHandle,
+    action: String,
+    arg: Option<String>,
+) -> Result<TailremoteActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || bridges::tailremote_action(&app, &action, arg))
+        .await
+        .map_err(|e| format!("执行 TailRemote 操作任务异常：{e}"))?
+}
+
+#[tauri::command]
+fn open_tailremote_ui(app: AppHandle) -> Result<(), String> {
+    bridges::open_tailremote_ui(&app)
+}
+
+#[tauri::command]
+async fn mi_hyperconnect_quick_status(
+    app: AppHandle,
+) -> Result<MiHyperconnectQuickStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || bridges::mi_hyperconnect_quick_status(&app))
+        .await
+        .map_err(|e| format!("查询小米互联状态任务异常：{e}"))
+}
+
+#[tauri::command]
+async fn mi_hyperconnect_status(app: AppHandle) -> Result<MiHyperconnectStatusPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || bridges::mi_hyperconnect_status(&app))
+        .await
+        .map_err(|e| format!("查询小米互联设备任务异常：{e}"))
+}
+
+#[tauri::command]
+async fn mi_hyperconnect_toggle_daemon(
+    app: AppHandle,
+    start: bool,
+) -> Result<MiToggleResult, String> {
+    tauri::async_runtime::spawn_blocking(move || bridges::mi_hyperconnect_toggle_daemon(&app, start))
+        .await
+        .map_err(|e| format!("切换小米互联服务任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn mi_hyperconnect_send_ui(
+    app: AppHandle,
+    paths: Option<Vec<String>>,
+) -> Result<MiSendResult, String> {
+    tauri::async_runtime::spawn_blocking(move || bridges::mi_hyperconnect_send_ui(&app, paths))
+        .await
+        .map_err(|e| format!("打开小米互联发送窗任务异常：{e}"))?
+}
+
+#[tauri::command]
+fn mi_hyperconnect_open_settings(app: AppHandle) -> Result<(), String> {
+    bridges::mi_hyperconnect_open_settings(&app)
+}
+
+#[tauri::command]
+fn mi_hyperconnect_open_receive_dir(app: AppHandle) -> Result<(), String> {
+    bridges::mi_hyperconnect_open_receive_dir(&app)
 }
 
 #[tauri::command]
@@ -1545,7 +1629,7 @@ pub fn run() {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disable-background-networking --disable-sync --disable-extensions --disable-component-update --disable-default-apps --no-pings --disable-gpu-shader-disk-cache --disk-cache-size=1048576 --media-cache-size=1 --disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,msEdgeOnRamp,msSmartScreenProtection --js-flags=--max-old-space-size=64",
+            "--disable-background-networking --disable-sync --disable-extensions --disable-component-update --disable-default-apps --no-pings --disable-gpu-shader-disk-cache --disk-cache-size=1048576 --media-cache-size=1 --renderer-process-limit=2 --disable-webgl --disable-webgl2 --disable-3d-apis --disable-speech-api --disable-spell-checking --disable-breakpad --disable-domain-reliability --disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,msEdgeOnRamp,msSmartScreenProtection --js-flags=--max-old-space-size=64",
         );
     }
 
@@ -1678,6 +1762,25 @@ pub fn run() {
                 });
             }
 
+            // Notify user once after a silent in-app self-update relaunch and show release notes
+            if let Some(updated_info) = updater::consume_just_updated_info(&handle) {
+                let hud_handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    hud::show(
+                        &hud_handle,
+                        &format!("Alight 已自动更新至 v{}", updated_info.version),
+                        hud::HudKind::Success,
+                    );
+                    if initial_onboarding_completed {
+                        let _ = window::open_settings_window(
+                            &hud_handle,
+                            Some("core:diagnostics".into()),
+                        );
+                    }
+                });
+            }
+
             // Check for updates after startup and periodically while online (non-forced)
             updater::spawn_update_monitor(handle.clone());
 
@@ -1717,6 +1820,7 @@ pub fn run() {
             toggle_pin_item,
             check_app_update,
             get_update_status,
+            take_just_updated_info,
             install_app_update,
             get_fx_rates,
             refresh_fx_rates,
@@ -1761,6 +1865,15 @@ pub fn run() {
             tools3000_content_search,
             argus_mcp_call,
             open_argus_ui,
+            tailremote_quick_status,
+            tailremote_action,
+            open_tailremote_ui,
+            mi_hyperconnect_quick_status,
+            mi_hyperconnect_status,
+            mi_hyperconnect_toggle_daemon,
+            mi_hyperconnect_send_ui,
+            mi_hyperconnect_open_settings,
+            mi_hyperconnect_open_receive_dir,
             run_system_action,
             scan_script_commands,
             run_script_command,

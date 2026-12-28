@@ -14,12 +14,22 @@
   </p>
 </div>
 
-> **English Summary**: **Alight** is a lightweight, focused Windows command hub built with Tauri v2, React, TypeScript, and Rust. Started as a personal daily-driver launcher, it prioritizes instant response, low idle memory (~4 MB in power-saving reclaim mode), zero-debounce math & Chinese unit conversion, embedded streaming CLI execution, Clash proxy/TUN toggling, and a self-contained BitLocker VHDX vault—without an all-in-one plugin store. Code was co-authored and iterated with AI assistance.
+> **English Summary**: **Alight** is a lightweight, focused Windows command hub built with Tauri v2, React, TypeScript, and Rust. Started as a personal daily-driver launcher, it prioritizes instant response, low idle memory (~4 MB in power-saving reclaim mode), a customizable Quick Dashboard, zero-debounce math & Chinese unit conversion, embedded streaming CLI execution, Clash proxy/TUN toggling, a self-contained BitLocker VHDX vault, 5 optional on-demand local tool bridges (disabled by default), and signed silent auto-updates—without an all-in-one plugin store. Code was co-authored and iterated with AI assistance.
+
+## 为什么选择 Alight（核心亮点）
+
+| 亮点 | 核心体验 |
+| :--- | :--- |
+| **极致轻量低内存** | Tauri v2 + Rust 原生底座；省电自动回收模式常驻仅约 **4 MB**，设置窗与托盘菜单用完自动销毁零残留 |
+| **零延迟核心交互** | 零依赖同步计算器（每字符实时求值）+ 自然中文口语换算与 12 小时缓存汇率 + 中文拼音/首字母应用秒开 + 通用分组折叠抽屉不占行 |
+| **可定制「启动面板」** | 空搜索框即可一键切换 Clash 代理、操控私密保险库、TailRemote 或小米互联，并内置流式命令行（`.`）与免编译脚本 |
+| **5 款按需桥接，零打扰扩展** | Arke / Tools3000 / Argus / TailRemote / 小米互联默认全部关闭、零常驻开销，自动从运行进程识别路径 |
+| **原生质感与静默更新** | 深 / 浅 / 跟随系统 + Acrylic / Mica 双材质同步、三态输入法记忆、Ed25519 签名静默自动更新 |
 
 <p align="center">
-  <img src="assets/showcase-hero.gif" alt="Alight 核心交互演示：空查询态速览与 Clash 开关、零防抖计算器与历史抽屉、中文口语汇率换算、拼音首字母启动" width="760" />
+  <img src="assets/showcase-hero.gif" alt="Alight 核心特性演示：可定制启动面板、拼音首字母启动、零防抖计算与中文汇率换算、流式命令行、BitLocker 私密保险库、折叠抽屉与双主题切换" width="760" />
   <br />
-  <sub><em>呼出即用：空查询态高频速览与 Clash 实时开关 → 零防抖同步计算与历史抽屉 → 中文口语实时汇率换算 → 拼音首字母秒开应用</em></sub>
+  <sub><em>呼出即用：可定制启动面板与拼音秒开 → 零防抖计算与自然中文换算 → 流式命令行与私密保险库 → 折叠抽屉、5 款按需桥接与双主题切换</em></sub>
 </p>
 
 > [!NOTE]
@@ -33,7 +43,8 @@
 - **后台缓存索引**：后台索引开始菜单与自定义目录中的快捷方式及可执行项，呼出时零实时全盘遍历。
 - **中文拼音与首字母检索**：内置拼音全拼、首字母缩写与模糊匹配，搭配 `MRU` 最近使用频次智能排序。
 - **常用项一键置顶（Pin）**：按 `Alt+P` 将高频应用或命令固定置顶，避免在长列表中被短期频次波动挤下去。
-- **空查询态高频速览 + Clash 实时开关**：呼出主框且尚未输入任何字符时，直接呈现 **Clash 实时代理状态一键开关** 以及置顶与最近常用的前 5 个应用，连命令都不用敲。
+- **可定制「启动面板」**：设置中心提供独立的「启动面板」顶级分页，呼出主框且尚未输入任何字符时，按你的勾选与排序直接呈现 **Clash 代理**、**私密保险库**、**TailRemote 远控**与**小米互联**快捷卡片，并可配置下方常用应用的显隐与显示上限。
+- **通用分组折叠抽屉**：模块返回多条操作时默认折叠为 1 行，避免淹没常规应用搜索结果；按 `→` / `Tab` 或点击右侧箭头即可展开一体式卡片抽屉查看全部子操作。
 
 ### 2. 零防抖同步计算器
 - **零延迟字符级求值**：内置零依赖递归下降表达式解析器（不引入 `mathjs` 等重型前端计算库），每敲一个字符即同步得出结果。
@@ -61,6 +72,7 @@
 - **分层客户端适配**：
   - **一级完整支持**：**Clash Party（Mihomo Party）**、**Clash Verge Rev**（完整读取配置、命名管道 / API 控制与规则覆写）。
   - **二级通用兼容**：**Clash Nyanpasu**、**FlClash** 及任意兼容 **Mihomo External Controller** 的客户端。
+- **分流规则脚本一键初始化与功能自选**：内置 Clash 覆写脚本初始化向导——自定义规则与优先应用必选置顶，地区分组与测速、倍率过滤、常用服务分流、广告拦截、DNS 兼容保护及域名嗅探均可按需勾选。
 - **分流规则 JS 覆写与热重载**：在 Alight 内快速添加/删除域名或进程分流规则，保留必要 DNS 护栏并触发内核热重载。
 
 <p align="center">
@@ -80,14 +92,18 @@
   <sub><em>输入 <code>pv</code> 打开私密保险库工作台：直观查看加密盘挂载状态、容量占用、自动锁定倒计时与一键操作</em></sub>
 </p>
 
-### 7. 可选外部工具集成（默认关闭）
-- 支持按需桥接本地桌面工具 **Arke**（高性能文件检索与工作区目录秒跳）、**Tools3000**（待办清单、文件与文档全文检索）与 **Argus**（系统概览与进程只读速查）。
-- 三项联动 **默认全部关闭**，平时零常驻进程与内存开销；未安装对应工具时不会打扰普通用户，可在设置中心按需开启。
+### 7. 可选外部工具集成（默认全部关闭）
+- **5 款按需桥接（零常驻开销）**：所有集成默认全部关闭，未安装或未启用时零常驻进程与内存开销；启用后支持自动从运行中进程与开机自启项动态识别安装或绿色版路径，并在设置页内置**「使用说明」**弹窗，完整列出可用命令与跨模块联动：
+  - **Arke 文件**：高性能全盘文件检索与工作区目录秒跳；启用后与小米互联联动，在 `f` 文件结果按 `Shift+Enter` 可直接发送文件。
+  - **Tools3000**：待办清单、高速文件与文档正文全文检索；同样支持在文件结果按 `Shift+Enter` 联动小米互联发送。
+  - **Argus 监控**：系统概览与进程只读速查（`sys` / `proc`），支持不带后缀的模糊关键词检索、多匹配高亮排序与 PID 精确回查。
+  - **TailRemote 远控**：支持 `tr` 默认折叠总览、`trc` 直连在线设备、`wake` 远程唤醒、`vdisp` 虚拟显示器及独立的启停/直连/原生面板全局快捷键动作，内置状态缓存即时响应。
+  - **小米互联**：支持 `mi` 默认折叠总览、`misend` 自动带入剪贴板文件直发，以及独立的启停服务/打开接收目录/打开设置全局快捷键动作，并与文件搜索模块联动 `Shift+Enter` 直发。
 
 ### 8. 原生桌面质感与极致内存治理
 - **双主题与原生材质同步**：支持 **浅色 / 深色 / 跟随系统** 与 **Acrylic / Mica / 纯色** 材质切换，主搜索框、独立设置中心、定制毛玻璃托盘菜单及 Win32 原生分层 HUD 轻通知统一视觉表现。
-- **双待机内存策略**：按任务管理器同口径的 `PrivateWorkingSetSize` 统计独占物理内存；开启 **省电自动回收** 模式后，闲置自动销毁 WebView2 主窗，常驻宿主进程仅约 **4 MB**。
-- **桌面细节打磨**：按显示器指纹独立记忆窗口拖拽位置、每次呼出自动恢复预设中/英文输入法状态、二级页面通用 `Backspace` 返回与 `Esc` 逐级收起。
+- **双待机内存策略与主动回收**：按任务管理器同口径的 `PrivateWorkingSetSize` 统计独占物理内存；开启 **省电自动回收** 模式后，闲置自动销毁 WebView2 主窗，常驻宿主进程仅约 **4 MB**；关闭设置窗口后亦会主动回收闲置渲染内存。
+- **桌面细节打磨**：按显示器指纹独立记忆窗口拖拽位置、**「英文 / 中文 / 关闭」三态默认输入法策略**（深度兼容微软拼音以及微信、搜狗、百度、QQ、讯飞、小狼毫等常见中文输入法）、二级页面通用 `Backspace` 返回与 `Esc` 逐级收起。
 
 <p align="center">
   <img src="assets/screenshot-themes.png" alt="Alight 深色 Acrylic 与浅色毛玻璃双主题对比" width="760" />
@@ -95,16 +111,10 @@
   <sub><em>深色曜石 Acrylic（左）与浅色雾面毛玻璃（右）双主题同步对比，左下角实时显示独占物理内存口径</em></sub>
 </p>
 
-### 9. 备份迁移、极简引导与自动更新
-- **极简 1 屏首次引导**：初次启动通过单屏面板完成外观主题、全局热键、Clash 客户端自动探测、**私密保险库开关与新建/关联 `.vhdx`** 及可选桥接开关，老用户从旧版迁移自动跳过不打扰。
-- **`.alightpack` 配置备份与迁移**：支持导出/还原完整配置、常用置顶与快捷命令快照，**兼容导入旧版 `.kitepack` 备份**，默认保护跨机本地路径与开机自启开关不被误覆盖。
-- **GitHub Releases 自动更新**：内置每日静默检查、设置页手动检查与可选下载镜像加速前缀。
-
-<p align="center">
-  <img src="assets/screenshot-onboarding.png" alt="Alight 首次使用单屏快速引导截图" width="760" />
-  <br />
-  <sub><em>单屏首次使用引导：一页完成外观与热键、Clash 客户端探测、私密保险库初始化/关联与可选外部工具开关</em></sub>
-</p>
+### 9. 备份迁移、引导向导与静默自动更新
+- **4 步首次引导向导**：初次启动提供带过渡动效与实时外观预览的 4 步向导，顺次完成外观材质、全局呼出热键录制与预设、Clash 与私密保险库初始化/关联以及可选外部工具开关，老用户升级迁移自动跳过不打扰。
+- **`.alightpack` 配置备份与迁移**：支持导出/还原完整配置、常用置顶与快捷命令快照，默认保护跨机本地路径与开机自启开关不被误覆盖。
+- **GitHub Releases 静默自动更新**：支持启动与在线定期静默检查，通过主窗更新条、托盘角标与设置页轻提醒（可暂不更新），内置新版本更新内容预览弹窗；确认后后台静默下载覆盖并自动重启（免手动点击安装向导），重启后弹出新版本更新日志提示，并支持可选下载镜像加速前缀。
 
 ---
 
@@ -118,7 +128,7 @@
 3. **SHA256 校验步骤**：下载安装包后，对照同版本 Release 中的 `SHA256SUMS.txt` 在 PowerShell 中核验哈希值：
 
 ```powershell
-Get-FileHash .\Alight_0.2.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Alight_<版本号>_x64-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -140,13 +150,15 @@ Alight 得以成型，离不开以下优秀产品、开源项目、外部生态�
 
 ### 2. 可选外部桌面工具桥接致谢
 
-Alight 对以下三款优秀的 Windows 原生工具提供 **可选按需桥接（默认全部关闭）**，**仅通过外部 CLI / stdio / MCP 接口联动，未复制、修改或静态链接其任何源代码**：
+Alight 对以下五款优秀的 Windows 原生工具提供 **可选按需桥接（默认全部关闭）**，**仅通过外部 CLI / stdio / MCP 接口或非敏感配置联动，未复制、修改或静态链接其任何源代码**：
 
 | 项目 | 开源协议 | 联动说明 |
 | :--- | :--- | :--- |
 | [Arke](https://github.com/Koimsurai/Arke) | `AGPL-3.0` | Rust + GPUI 高性能现代文件管理器，可选桥接文件检索与当前工作区目录秒跳 |
 | [Tools3000](https://github.com/yuan278501381/Tools3000) | `GPL-3.0` | C++20 / Rust 纯原生全能桌面效率套件，可选桥接待办工作流、文件与文档全文检索 |
 | [Argus](https://github.com/Ray-lea/Argus) | `AGPL-3.0` | Rust + GPUI Kit 现代 Windows 任务管理器，可选桥接系统概览与进程只读速查 |
+| [TailRemote](https://github.com/LewisOrton/tailremote) | `AGPL-3.0` | 超低延迟轻量远程桌面工具，仅通过外部 CLI / 进程接口按需桥接在线设备连接、被控端启停、远程唤醒与虚拟显示器控制 |
+| [小米互联轻量版 (mi-hyperconnect-lite)](https://github.com/Aurum807/mi-hyperconnect-lite) | `MIT` | 纯 Rust 轻量小米互联工具，仅通过外部命令行与非敏感配置按需桥接文件发送、服务启停与接收目录联动 |
 
 ### 3. 代理客户端、内核与覆写脚本致谢
 

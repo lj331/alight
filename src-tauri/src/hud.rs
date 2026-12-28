@@ -548,7 +548,7 @@ unsafe extern "system" fn hud_wnd_proc(
             };
 
             let initial_alpha = HUD_RUNTIME.with(|cell| {
-                let mut rt = cell.lock().unwrap();
+                let mut rt = cell.lock().unwrap_or_else(|e| e.into_inner());
                 let was_visible = rt.timer_active && rt.current_alpha > 0;
                 let fade_in_ms = rendered.fade_in_ms;
                 let hold_end_ms = rendered.hold_end_ms;
@@ -575,7 +575,7 @@ unsafe extern "system" fn hud_wnd_proc(
             });
 
             HUD_RUNTIME.with(|cell| {
-                let rt = cell.lock().unwrap();
+                let rt = cell.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(ref r) = rt.rendered {
                     present_layered_hud(hwnd, r, initial_alpha);
                 }
@@ -586,7 +586,7 @@ unsafe extern "system" fn hud_wnd_proc(
         WM_TIMER => {
             if wparam.0 == HUD_TIMER_ID {
                 let step = HUD_RUNTIME.with(|cell| {
-                    let mut rt = cell.lock().unwrap();
+                    let mut rt = cell.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(started) = rt.started_at else {
                         return None;
                     };
@@ -612,7 +612,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 match step {
                     Some(alpha) => {
                         HUD_RUNTIME.with(|cell| {
-                            let rt = cell.lock().unwrap();
+                            let rt = cell.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(ref r) = rt.rendered {
                                 present_layered_hud(hwnd, r, alpha);
                             }

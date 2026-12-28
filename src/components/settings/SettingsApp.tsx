@@ -46,6 +46,7 @@ import { OverlayScrollbar } from "../OverlayScrollbar";
 import { ConfirmModal } from "./ConfirmModal";
 import { CoreAppearancePage } from "./CoreAppearancePage";
 import { CoreBackupPage } from "./CoreBackupPage";
+import { CoreDashboardPage } from "./CoreDashboardPage";
 import { CoreGeneralPage } from "./CoreGeneralPage";
 import { DiagnosticsPage } from "./DiagnosticsPage";
 import { HotkeysOverviewPage } from "./HotkeysOverviewPage";
@@ -79,6 +80,12 @@ const CORE_PAGES: CoreNavDef[] = [
     keywords: ["常规", "启动", "开机", "热键", "呼出", "失焦", "多屏", "清空", "白名单", "general"],
   },
   {
+    id: "core:dashboard",
+    name: "启动面板",
+    iconKey: "core-dashboard",
+    keywords: ["启动面板", "启动界面", "快捷管理", "空搜索框", "高频速览", "置顶", "常用应用", "clash", "保险库", "tailremote", "小米互联", "dashboard"],
+  },
+  {
     id: "core:appearance",
     name: "外观",
     iconKey: "core-appearance",
@@ -94,7 +101,7 @@ const CORE_PAGES: CoreNavDef[] = [
     id: "core:backup",
     name: "备份与迁移",
     iconKey: "core-backup",
-    keywords: ["备份", "恢复", "还原", "迁移", "快照", "onedrive", "alightpack", "kitepack", "backup"],
+    keywords: ["备份", "恢复", "还原", "迁移", "快照", "onedrive", "alightpack", "backup"],
   },
   {
     id: "core:diagnostics",
@@ -961,6 +968,13 @@ export const SettingsApp: React.FC = () => {
           <DiagnosticsPage
             {...sharedProps}
             onRefreshBridges={refreshBridges}
+            onUpdateGeneral={handleUpdateGeneral}
+          />
+        );
+      case "core:dashboard":
+        return (
+          <CoreDashboardPage
+            {...sharedProps}
             onUpdateGeneral={handleUpdateGeneral}
           />
         );

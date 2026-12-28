@@ -263,6 +263,54 @@ fn handle_hotkey_trigger(app: &AppHandle, binding: &EffectiveHotkey) {
                 }
             });
         }
+        "bridge-tailremote.toggle"
+        | "bridge-tailremote.direct"
+        | "bridge-tailremote.panel"
+        | "bridge-mi-hyperconnect.send"
+        | "bridge-mi-hyperconnect.toggle"
+        | "bridge-mi-hyperconnect.receive_dir"
+        | "bridge-mi-hyperconnect.settings" => {
+            let id = binding.id.clone();
+            let app_handle = app.clone();
+            std::thread::spawn(move || {
+                let res: Result<Option<String>, String> = match id.as_str() {
+                    "bridge-tailremote.toggle" => {
+                        crate::bridges::tailremote_toggle_host(&app_handle)
+                            .map(|r| Some(r.message))
+                    }
+                    "bridge-tailremote.direct" => {
+                        crate::bridges::tailremote_toggle_direct(&app_handle)
+                            .map(|r| Some(r.message))
+                    }
+                    "bridge-tailremote.panel" => {
+                        crate::bridges::open_tailremote_ui(&app_handle).map(|_| None)
+                    }
+                    "bridge-mi-hyperconnect.send" => {
+                        crate::bridges::mi_hyperconnect_send_ui(&app_handle, None)
+                            .map(|r| Some(r.message))
+                    }
+                    "bridge-mi-hyperconnect.toggle" => {
+                        crate::bridges::mi_hyperconnect_toggle_auto(&app_handle)
+                            .map(|r| Some(r.message))
+                    }
+                    "bridge-mi-hyperconnect.receive_dir" => {
+                        crate::bridges::mi_hyperconnect_open_receive_dir(&app_handle).map(|_| None)
+                    }
+                    "bridge-mi-hyperconnect.settings" => {
+                        crate::bridges::mi_hyperconnect_open_settings(&app_handle).map(|_| None)
+                    }
+                    _ => Ok(None),
+                };
+                match res {
+                    Ok(Some(msg)) => crate::hud::show(&app_handle, &msg, crate::hud::HudKind::Success),
+                    Ok(None) => {}
+                    Err(e) => {
+                        crate::logger::error("hotkey", &format!("bridge hotkey {id} failed: {e}"));
+                        crate::hud::show(&app_handle, &e, crate::hud::HudKind::Warn);
+                    }
+                }
+            });
+        }
         other_id => {
             let needs_ui = other_id.starts_with("mod-web-search.")
                 || other_id.starts_with("mod-run.")
@@ -272,6 +320,8 @@ fn handle_hotkey_trigger(app: &AppHandle, binding: &EffectiveHotkey) {
                 || other_id.starts_with("bridge-arke.")
                 || other_id.starts_with("bridge-tools3000.")
                 || other_id.starts_with("bridge-argus.")
+                || other_id.starts_with("bridge-tailremote.")
+                || other_id.starts_with("bridge-mi-hyperconnect.")
                 || other_id == "mod-system-actions.sleep"
                 || other_id == "mod-system-actions.trash";
             window::dispatch_main_action(app, needs_ui, None, Some(other_id.to_string()));

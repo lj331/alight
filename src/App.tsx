@@ -15,11 +15,17 @@ import type {
   ClashToggleResult,
   ConfirmOptions,
   FxRatesPayload,
+  MiHyperconnectQuickStatus,
+  MiSendResult,
+  MiToggleResult,
   ModuleRuntime,
   ResultRowModel,
   ScriptCommandEntry,
   SubViewRequest,
+  TailremoteActionResult,
+  TailremoteStatusPayload,
   UpdateCheckResult,
+  VaultProbeResult,
   ViewStackEntry,
 } from "./core/types";
 import {
@@ -32,6 +38,10 @@ import {
   runAsyncBridges,
   runSyncPipeline,
 } from "./core/pipeline";
+import {
+  buildQuickDashboardRows,
+  normalizeDashboardQuickModules,
+} from "./core/quickDashboard";
 import { ModuleRegistry } from "./core/registry";
 import { buildAppIndex } from "./core/search";
 import { applyDocumentTheme, subscribeSystemTheme } from "./core/theme";
@@ -69,7 +79,8 @@ import { FooterBar } from "./components/FooterBar";
 import { HeroCard } from "./components/HeroCard";
 import { ModuleSubView } from "./components/ModuleSubView";
 import { OverlayScrollbar } from "./components/OverlayScrollbar";
-import { ResultList } from "./components/ResultList";
+import { ReleaseNotesBody } from "./components/ReleaseNotesBody";
+import { ResultList, flattenVisibleRows } from "./components/ResultList";
 import { SearchBar } from "./components/SearchBar";
 
 interface ConfirmState {
@@ -117,12 +128,18 @@ export const App: React.FC = () => {
   const [appUsage, setAppUsage] = useState<AppUsageMap>({});
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [clashStatus, setClashStatus] = useState<ClashRuntimeStatus | null>(null);
+  const [vaultQuickStatus, setVaultQuickStatus] = useState<VaultProbeResult | null>(null);
+  const [tailremoteQuickStatus, setTailremoteQuickStatus] =
+    useState<TailremoteStatusPayload | null>(null);
+  const [miQuickStatus, setMiQuickStatus] =
+    useState<MiHyperconnectQuickStatus | null>(null);
   const [fxRates, setFxRates] = useState<FxRatesPayload | null>(null);
   const [bridgesStatus, setBridgesStatus] = useState<BridgesStatus | null>(null);
 
   const [query, setQuery] = useState("");
   queryRef.current = query;
   const [activeIndex, setActiveIndex] = useState(0);
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set());
   const [navSource, setNavSource] = useState<"keyboard" | "mouse">("keyboard");
   const [hasMovedList, setHasMovedList] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
@@ -141,11 +158,15 @@ export const App: React.FC = () => {
   const [shownTick, setShownTick] = useState(0);
   const [toast, setToast] = useState<{ text: string; warn?: boolean } | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
+  const [showUpdateNotesModal, setShowUpdateNotesModal] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{
     downloaded: number;
     total?: number | null;
+    stage?: "downloading" | "installing";
   } | null>(null);
+  const updateNotesModalRef = useRef(false);
+  updateNotesModalRef.current = showUpdateNotesModal;
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -264,7 +285,7 @@ export const App: React.FC = () => {
     [hideWindow, showHud, showToast]
   );
 
-  const hasConfirmOpen = Boolean(confirmState);
+  const hasConfirmOpen = Boolean(confirmState) || showUpdateNotesModal;
   useEffect(() => {
     if (hasConfirmOpen) {
       inputRef.current?.blur();
@@ -372,6 +393,9 @@ export const App: React.FC = () => {
         if (moduleId === "bridge-arke") return bs?.arke?.iconDataUrl;
         if (moduleId === "bridge-tools3000") return bs?.tools3000?.iconDataUrl;
         if (moduleId === "bridge-argus") return bs?.argus?.iconDataUrl;
+        if (moduleId === "bridge-tailremote") return bs?.tailremote?.iconDataUrl;
+        if (moduleId === "bridge-mi-hyperconnect")
+          return bs?.miHyperconnect?.iconDataUrl;
         return undefined;
       },
       retryAsync: () => {
@@ -415,14 +439,58 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshClashStatus = useCallback(() => {
-    if (settingsRef.current.modules["mod-clash-rules"]?.enabled === false) {
+    const gen = settingsRef.current.core.general;
+    if (gen.showEmptyStateDashboard === false) {
       return;
     }
-    invoke<ClashRuntimeStatus>("clash_get_runtime_status")
-      .then((status) => {
-        setClashStatus(status);
-      })
-      .catch(() => {});
+    const pinnedQuick = new Set(
+      normalizeDashboardQuickModules(gen.dashboardQuickModules)
+    );
+    const mods = settingsRef.current.modules;
+
+    if (
+      pinnedQuick.has("mod-clash-rules") &&
+      mods["mod-clash-rules"]?.enabled !== false
+    ) {
+      invoke<ClashRuntimeStatus>("clash_get_runtime_status")
+        .then((status) => {
+          setClashStatus(status);
+        })
+        .catch(() => {});
+    }
+
+    if (
+      pinnedQuick.has("mod-private-vault") &&
+      mods["mod-private-vault"]?.enabled !== false
+    ) {
+      invoke<VaultProbeResult>("vault_probe")
+        .then((status) => {
+          setVaultQuickStatus(status);
+        })
+        .catch(() => {});
+    }
+
+    if (
+      pinnedQuick.has("bridge-tailremote") &&
+      mods["bridge-tailremote"]?.enabled === true
+    ) {
+      invoke<TailremoteStatusPayload>("tailremote_quick_status", { full: false })
+        .then((status) => {
+          setTailremoteQuickStatus(status);
+        })
+        .catch(() => {});
+    }
+
+    if (
+      pinnedQuick.has("bridge-mi-hyperconnect") &&
+      mods["bridge-mi-hyperconnect"]?.enabled === true
+    ) {
+      invoke<MiHyperconnectQuickStatus>("mi_hyperconnect_quick_status")
+        .then((status) => {
+          setMiQuickStatus(status);
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const pollMemory = useCallback(async () => {
@@ -958,8 +1026,10 @@ export const App: React.FC = () => {
     const combined: ResultRowModel[] =
       effectiveAsyncItems.length === 0 ? [...syncResult.items] : [];
     if (effectiveAsyncItems.length > 0) {
+      const asyncModuleIds = new Set(effectiveAsyncItems.map((item) => item.moduleId));
       const seen = new Set<string>();
       for (const item of [...syncResult.items, ...effectiveAsyncItems]) {
+        if (item.isPlaceholder && asyncModuleIds.has(item.moduleId)) continue;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         combined.push(item);
@@ -986,86 +1056,125 @@ export const App: React.FC = () => {
       return [];
     }
 
-    const rows: ResultRowModel[] = [];
-
-    const clashEnabled =
-      settings.modules["mod-clash-rules"]?.enabled !== false;
-    const showClashRow =
-      clashEnabled &&
-      Boolean(
-        clashStatus &&
-          (clashStatus.clientKind !== "none" ||
-            clashStatus.coreRunning ||
-            clashStatus.sysProxyEnabled ||
-            clashStatus.tunEnabled)
-      );
-
-    if (showClashRow && clashStatus) {
-      const modeRaw = (clashStatus.proxyMode || "").trim().toLowerCase();
-      const modeLabel =
-        modeRaw === "global"
-          ? "全局模式"
-          : modeRaw === "direct"
-          ? "直连模式"
-          : "规则模式";
-      const activeChannels =
-        clashStatus.sysProxyEnabled && clashStatus.tunEnabled
-          ? "系统代理 + TUN"
-          : clashStatus.tunEnabled
-          ? "TUN"
-          : "系统代理";
-
-      rows.push({
-        id: "dashboard:clash-toggle",
-        moduleId: "mod-clash-rules",
-        commandId: "mod-clash-rules.toggle",
-        title: clashStatus.proxyActive
-          ? `代理已开启 · ${activeChannels}`
-          : "代理已关闭",
-        subtitle: `${clashStatus.clientName || "Clash"} · ${modeLabel} · Enter 切换 · Ctrl+Enter 打开面板`,
-        score: 2000,
-        icon: "mod-clash-rules",
-        tagText: clashStatus.proxyActive ? "已开启" : "已关闭",
-        badgeColor: clashStatus.proxyActive ? "#22c55e" : "#64748b",
-        primaryActionLabel: clashStatus.proxyActive ? "关闭代理" : "开启代理",
-        secondaryActionLabel: "打开面板",
-        onPrimaryAction: async () => {
-          await hideWindow();
-          try {
-            const res = await invoke<ClashToggleResult>("clash_toggle_proxy");
-            if (res?.status) {
-              setClashStatus(res.status);
-            }
-            showHud(res.message, res.ok ? "success" : "warn");
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            showHud(`切换代理失败：${msg}`, "warn");
+    const rows = buildQuickDashboardRows({
+      settings,
+      clashStatus,
+      vaultStatus: vaultQuickStatus,
+      tailremoteStatus: tailremoteQuickStatus,
+      miStatus: miQuickStatus,
+      bridgesStatus,
+      onToggleClash: async () => {
+        await hideWindow();
+        try {
+          const res = await invoke<ClashToggleResult>("clash_toggle_proxy");
+          if (res?.status) {
+            setClashStatus(res.status);
           }
-        },
-        onSecondaryAction: () => {
-          openSubView({ view: "clash-rules", title: "Clash 代理与规则" });
-        },
-      });
-    }
+          showHud(res.message, res.ok ? "success" : "warn");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`切换代理失败：${msg}`, "warn");
+        }
+      },
+      onLockVault: async () => {
+        await hideWindow();
+        try {
+          await invoke("vault_submit_job", {
+            action: "lock",
+            payload: {},
+          });
+          showHud("已发送私密保险库锁定指令", "success");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`锁定保险库失败：${msg}`, "warn");
+        }
+      },
+      onToggleTailremote: async (start) => {
+        await hideWindow();
+        try {
+          const res = await invoke<TailremoteActionResult>("tailremote_action", {
+            action: start ? "start" : "stop",
+            arg: null,
+          });
+          showHud(res.message, res.ok ? "success" : "warn");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`切换 TailRemote 失败：${msg}`, "warn");
+        }
+      },
+      onOpenTailremoteUi: async () => {
+        await hideWindow();
+        try {
+          await invoke("open_tailremote_ui");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`打开 TailRemote 失败：${msg}`, "warn");
+        }
+      },
+      onSendMiFile: async () => {
+        await hideWindow();
+        try {
+          const res = await invoke<MiSendResult>("mi_hyperconnect_send_ui", {
+            paths: [],
+          });
+          showHud(res.message, res.ok ? "success" : "warn");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`打开小米互联发送窗失败：${msg}`, "warn");
+        }
+      },
+      onToggleMiDaemon: async (start) => {
+        await hideWindow();
+        try {
+          const res = await invoke<MiToggleResult>(
+            "mi_hyperconnect_toggle_daemon",
+            { start }
+          );
+          setMiQuickStatus((prev) =>
+            prev ? { ...prev, running: res.running } : prev
+          );
+          showHud(res.message, res.ok ? "success" : "warn");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showHud(`切换小米互联服务失败：${msg}`, "warn");
+        }
+      },
+      onOpenSubView: openSubView,
+    });
 
-    if (registry.isModuleEnabled(settings, "mod-app-launcher")) {
+    const showApps = settings.core.general.dashboardShowApps !== false;
+    const rawLimit = settings.core.general.dashboardAppLimit;
+    const appLimit =
+      typeof rawLimit === "number" && Number.isFinite(rawLimit)
+        ? Math.min(8, Math.max(1, Math.round(rawLimit)))
+        : 5;
+
+    if (showApps && registry.isModuleEnabled(settings, "mod-app-launcher")) {
       const appCtx = registry.buildContext(
         settings,
         "mod-app-launcher",
         runtime
       );
       rows.push(
-        ...buildEmptyDashboardApps(indexedApps, appUsage, pinnedIds, appCtx, 5)
+        ...buildEmptyDashboardApps(
+          indexedApps,
+          appUsage,
+          pinnedIds,
+          appCtx,
+          appLimit
+        )
       );
     }
 
-    return rows.slice(0, 6);
+    return rows;
   }, [
     appUsage,
+    bridgesStatus,
     clashStatus,
     hideWindow,
     indexedApps,
     isEmptyRootQuery,
+    miQuickStatus,
     openSubView,
     pinnedIds,
     registry,
@@ -1073,6 +1182,8 @@ export const App: React.FC = () => {
     settings,
     showEmptyDashboard,
     showHud,
+    tailremoteQuickStatus,
+    vaultQuickStatus,
   ]);
 
   const displayItems = useMemo(() => {
@@ -1100,6 +1211,30 @@ export const App: React.FC = () => {
     syncResult.hero,
   ]);
 
+  useEffect(() => {
+    const autoExpanded = new Set<string>();
+    for (const row of displayItems) {
+      if (row.defaultExpanded && row.children && row.children.length > 0) {
+        autoExpanded.add(row.id);
+      }
+    }
+    setExpandedGroupIds(autoExpanded);
+  }, [query, isVisible]);
+
+  const toggleGroup = useCallback((groupId: string) => {
+    setExpandedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }, []);
+
+  const visibleEntries = useMemo(
+    () => flattenVisibleRows(displayItems, expandedGroupIds),
+    [displayItems, expandedGroupIds]
+  );
+
   const toggleHotkey = settings.core.general.toggleHotkey || "Alt+Space";
   const copyHotkey = registry.isCommandEnabled(
     settings,
@@ -1120,7 +1255,7 @@ export const App: React.FC = () => {
   const heroDrawer = syncResult.hero?.drawer;
   const heroDrawerItems = heroDrawer?.items ?? [];
   const heroDrawerCanNavigate =
-    Boolean(heroDrawer) && displayItems.length === 0;
+    Boolean(heroDrawer) && visibleEntries.length === 0;
   const effectiveDrawerActiveIndex =
     drawerExpanded && heroDrawerItems.length > 0 && drawerActiveIndex >= 0
       ? Math.min(drawerActiveIndex, heroDrawerItems.length - 1)
@@ -1128,9 +1263,31 @@ export const App: React.FC = () => {
   const heroOwnsEnter =
     heroExists && !hasMovedList && effectiveDrawerActiveIndex < 0;
   const effectiveActiveIndex =
-    displayItems.length === 0
+    visibleEntries.length === 0
       ? -1
-      : Math.min(Math.max(0, activeIndex), displayItems.length - 1);
+      : Math.min(Math.max(0, activeIndex), visibleEntries.length - 1);
+
+  const footerHint = useMemo(() => {
+    if (currentView.type !== "root" || heroOwnsEnter || effectiveActiveIndex < 0) {
+      return undefined;
+    }
+    const entry = visibleEntries[effectiveActiveIndex];
+    if (!entry) return undefined;
+    const hasChildren = Boolean(entry.item.children && entry.item.children.length > 0);
+    if (entry.isChild || (hasChildren && expandedGroupIds.has(entry.item.id))) {
+      return "↑↓ 选择 · Enter 执行 · ← 收起 · Esc 收起";
+    }
+    if (hasChildren) {
+      return "↑↓ 选择 · Enter 执行 · → / Tab 展开 · Esc 隐藏";
+    }
+    return undefined;
+  }, [
+    currentView.type,
+    effectiveActiveIndex,
+    expandedGroupIds,
+    heroOwnsEnter,
+    visibleEntries,
+  ]);
 
   // Window-wide capture-phase keyboard hierarchy
   useEffect(() => {
@@ -1138,6 +1295,7 @@ export const App: React.FC = () => {
       if (
         viewStackRef.current.length === 1 &&
         !confirmRef.current &&
+        !updateNotesModalRef.current &&
         !e.ctrlKey &&
         !e.altKey &&
         !e.metaKey
@@ -1182,6 +1340,17 @@ export const App: React.FC = () => {
       }
 
       if (e.key === "Escape") {
+        if (updateNotesModalRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowUpdateNotesModal(false);
+          requestAnimationFrame(() => {
+            if (viewStackRef.current.length === 1) {
+              inputRef.current?.focus();
+            }
+          });
+          return;
+        }
         if (confirmRef.current) {
           e.preventDefault();
           e.stopPropagation();
@@ -1201,7 +1370,18 @@ export const App: React.FC = () => {
           setDrawerActiveIndex(-1);
           return;
         }
+        if (expandedGroupIds.size > 0) {
+          setExpandedGroupIds(new Set());
+          return;
+        }
         void hideWindow();
+        return;
+      }
+
+      // Update notes modal intercepts all other keys while visible
+      if (updateNotesModalRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
 
@@ -1304,7 +1484,7 @@ export const App: React.FC = () => {
           }
           return;
         }
-        if (displayItems.length > 0) {
+        if (visibleEntries.length > 0) {
           e.preventDefault();
           refocusInput();
           setNavSource("keyboard");
@@ -1313,7 +1493,7 @@ export const App: React.FC = () => {
             setActiveIndex(0);
           } else {
             setHasMovedList(true);
-            setActiveIndex((prev) => (prev + 1) % displayItems.length);
+            setActiveIndex((prev) => (prev + 1) % visibleEntries.length);
           }
         }
         return;
@@ -1340,26 +1520,94 @@ export const App: React.FC = () => {
           setActiveIndex(0);
           return;
         }
-        if (displayItems.length > 0) {
+        if (visibleEntries.length > 0) {
           e.preventDefault();
           refocusInput();
           setNavSource("keyboard");
           setHasMovedList(true);
           setActiveIndex(
-            (prev) => (prev - 1 + displayItems.length) % displayItems.length
+            (prev) => (prev - 1 + visibleEntries.length) % visibleEntries.length
           );
         }
         return;
       }
 
-      const selected =
-        effectiveActiveIndex >= 0 ? displayItems[effectiveActiveIndex] : undefined;
+      const selectedEntry =
+        effectiveActiveIndex >= 0 ? visibleEntries[effectiveActiveIndex] : undefined;
+      const selected = selectedEntry?.item;
+
+      if (
+        e.key === "ArrowRight" &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !heroOwnsEnter &&
+        selected?.children &&
+        selected.children.length > 0
+      ) {
+        const el = inputRef.current;
+        const atEnd =
+          !el ||
+          (el.selectionStart === el.selectionEnd &&
+            (el.selectionStart ?? el.value.length) >= el.value.length);
+        if (atEnd) {
+          e.preventDefault();
+          if (!expandedGroupIds.has(selected.id)) {
+            toggleGroup(selected.id);
+          } else {
+            setNavSource("keyboard");
+            setActiveIndex(effectiveActiveIndex + 1);
+          }
+          return;
+        }
+      }
+
+      if (
+        e.key === "ArrowLeft" &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !heroOwnsEnter &&
+        selectedEntry
+      ) {
+        const el = inputRef.current;
+        const atEnd =
+          !el ||
+          (el.selectionStart === el.selectionEnd &&
+            (el.selectionStart ?? el.value.length) >= el.value.length);
+        if (atEnd) {
+          if (selectedEntry.isChild && selectedEntry.parentId) {
+            e.preventDefault();
+            const parentIdx = visibleEntries.findIndex(
+              (entry) => entry.item.id === selectedEntry.parentId
+            );
+            toggleGroup(selectedEntry.parentId);
+            if (parentIdx >= 0) setActiveIndex(parentIdx);
+            return;
+          }
+          if (
+            selected?.children &&
+            selected.children.length > 0 &&
+            expandedGroupIds.has(selected.id)
+          ) {
+            e.preventDefault();
+            toggleGroup(selected.id);
+            return;
+          }
+        }
+      }
 
       if (e.key === "Tab") {
         e.preventDefault();
         refocusInput();
-        const candidate = (!heroOwnsEnter ? selected : undefined) ?? displayItems[0];
+        const candidate = (!heroOwnsEnter ? selected : undefined) ?? visibleEntries[0]?.item;
         if (!candidate) return;
+        if (candidate.children && candidate.children.length > 0) {
+          toggleGroup(candidate.id);
+          return;
+        }
         if (typeof candidate.onTabComplete === "function") {
           void candidate.onTabComplete();
           return;
@@ -1615,7 +1863,7 @@ export const App: React.FC = () => {
     };
 
     const onEscapeBubble = (e: KeyboardEvent) => {
-      if (isImeComposing(e) || confirmRef.current) return;
+      if (isImeComposing(e) || confirmRef.current || updateNotesModalRef.current) return;
       if (e.key === "Escape" && !e.defaultPrevented && viewStackRef.current.length > 1) {
         e.preventDefault();
         popSubView();
@@ -1638,10 +1886,10 @@ export const App: React.FC = () => {
     backfillHotkey,
     copyHotkey,
     currentView.type,
-    displayItems,
     drawerExpanded,
     effectiveActiveIndex,
     effectiveDrawerActiveIndex,
+    expandedGroupIds,
     handleQueryChange,
     hasMovedList,
     heroDrawerCanNavigate,
@@ -1659,6 +1907,8 @@ export const App: React.FC = () => {
     runProtectedAction,
     settings,
     showHud,
+    toggleGroup,
+    visibleEntries,
     showToast,
     syncResult.hero,
   ]);
@@ -1733,7 +1983,16 @@ export const App: React.FC = () => {
   }, [updateStatus?.latestVersion]);
 
   const handleBannerViewUpdate = useCallback(() => {
-    invoke("open_settings_window", { tab: "core:diagnostics" }).catch(() => {});
+    setShowUpdateNotesModal(true);
+  }, []);
+
+  const closeUpdateNotesModal = useCallback(() => {
+    setShowUpdateNotesModal(false);
+    requestAnimationFrame(() => {
+      if (viewStackRef.current.length === 1) {
+        inputRef.current?.focus();
+      }
+    });
   }, []);
 
   return (
@@ -1840,6 +2099,8 @@ export const App: React.FC = () => {
                   Boolean(syncResult.hero) ||
                   (isEmptyRootQuery && !showEmptyDashboard)
                 }
+                expandedGroupIds={expandedGroupIds}
+                onToggleGroup={toggleGroup}
                 onHoverIndex={(idx) => {
                   setNavSource("mouse");
                   setActiveIndex(idx);
@@ -1869,12 +2130,14 @@ export const App: React.FC = () => {
           <span className="update-banner-dot" aria-hidden="true" />
           <span className="update-banner-text tabular-nums">
             {installingUpdate
-              ? updateProgress?.total
+              ? updateProgress?.stage === "installing"
+                ? `正在后台静默升级至 v${updateStatus.latestVersion} 并重启…`
+                : updateProgress?.total
                 ? `正在下载 v${updateStatus.latestVersion}（${Math.min(
                     100,
                     Math.round((updateProgress.downloaded / updateProgress.total) * 100)
                   )}%）`
-                : `正在下载并安装 v${updateStatus.latestVersion}…`
+                : `正在下载并升级 v${updateStatus.latestVersion}…`
               : `发现新版本 v${updateStatus.latestVersion}`}
           </span>
           <div className="update-banner-actions">
@@ -1909,8 +2172,103 @@ export const App: React.FC = () => {
       <FooterBar
         memoryMb={memoryMb}
         showMemoryInFooter={settings.core.appearance.showMemoryInFooter}
+        hintText={footerHint}
         onOpenSettings={openSettingsWindow}
       />
+
+      {showUpdateNotesModal && updateStatus?.hasUpdate && updateStatus.latestVersion && (
+        <div
+          className="confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="launcher-update-notes-title"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              closeUpdateNotesModal();
+            }
+          }}
+        >
+          <div
+            className="update-notes-dialog"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <div className="update-notes-head">
+              <div className="update-notes-head-lead">
+                <span className="update-banner-dot" aria-hidden="true" />
+                <h3 id="launcher-update-notes-title">
+                  发现新版本 v{updateStatus.latestVersion}
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="update-notes-close"
+                aria-label="关闭更新说明"
+                onClick={closeUpdateNotesModal}
+              >
+                ×
+              </button>
+            </div>
+
+            <OverlayScrollbar className="update-notes-scroll" maxHeight={260}>
+              <div className="update-notes-content">
+                <ReleaseNotesBody
+                  notes={updateStatus.notes}
+                  fallbackVersion={updateStatus.latestVersion}
+                  pubDate={updateStatus.pubDate}
+                />
+              </div>
+            </OverlayScrollbar>
+
+            <div className="update-notes-foot">
+              <button
+                type="button"
+                className="update-banner-btn is-muted"
+                disabled={installingUpdate}
+                onClick={() => {
+                  setShowUpdateNotesModal(false);
+                  void handleBannerDismissUpdate();
+                }}
+              >
+                暂不更新
+              </button>
+              <div className="update-notes-foot-right">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={installingUpdate}
+                  onClick={closeUpdateNotesModal}
+                >
+                  关闭 (Esc)
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={installingUpdate}
+                  onClick={() => void handleBannerInstallUpdate()}
+                >
+                  {installingUpdate
+                    ? updateProgress?.stage === "installing"
+                      ? "正在安装并重启…"
+                      : updateProgress?.total
+                      ? `下载 ${Math.min(
+                          100,
+                          Math.round(
+                            (updateProgress.downloaded / updateProgress.total) * 100
+                          )
+                        )}%`
+                      : "更新中…"
+                    : "立即更新并重启"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmState && (
         <div

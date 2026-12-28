@@ -69,6 +69,18 @@ jobs:
       #     output-artifact-directory: 'src-tauri/target/release/bundle/nsis'
       # -----------------------------------------------------------------------
 
+      - name: Extract release notes from CHANGELOG.md
+        id: release_notes
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path "package.json" | ConvertFrom-Json
+          $notesFile = "release-notes.md"
+          node scripts/extract-release-notes.mjs $pkg.version CHANGELOG.md $notesFile
+          $body = Get-Content -Raw -Path $notesFile -Encoding UTF8
+          "body<<RELEASE_NOTES_EOF" >> $env:GITHUB_OUTPUT
+          $body >> $env:GITHUB_OUTPUT
+          "RELEASE_NOTES_EOF" >> $env:GITHUB_OUTPUT
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -78,16 +90,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: Alight v__VERSION__
-          releaseBody: |
-            ## Alight v__VERSION__
-
-            ### 安装与安全校验说明
-            - 当前安装包尚未购置商业 Authenticode 证书，首次运行可能触发 Windows SmartScreen 拦截或部分安全软件提示，请核对下方 SHA256 校验和确认文件完整且来自本仓库官方构建：
-              ```powershell
-              Get-FileHash .\Alight___VERSION___x64-setup.exe -Algorithm SHA256
-              ```
-            - 请对照本 Release 附件中的 `SHA256SUMS.txt` 进行核验。
-            - 完整更新记录见 [CHANGELOG.md](https://github.com/lj331/alight/blob/main/CHANGELOG.md)。
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
 

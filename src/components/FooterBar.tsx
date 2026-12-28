@@ -3,12 +3,14 @@ import React from "react";
 interface FooterBarProps {
   memoryMb: number | null;
   showMemoryInFooter: boolean;
+  hintText?: string;
   onOpenSettings: () => void;
 }
 
 export const FooterBar: React.FC<FooterBarProps> = ({
   memoryMb,
   showMemoryInFooter,
+  hintText = "↑↓ 选择 · Enter 执行 · Tab 补全 · Esc 隐藏",
   onOpenSettings,
 }) => {
   const memLabel =
@@ -24,7 +26,7 @@ export const FooterBar: React.FC<FooterBarProps> = ({
       </div>
 
       <div className="footer-right" data-tauri-drag-region>
-        <span className="footer-hint" data-tauri-drag-region>↑↓ 选择 · Enter 执行 · Tab 补全 · Esc 隐藏</span>
+        <span className="footer-hint" data-tauri-drag-region>{hintText}</span>
         <button
           type="button"
           className="hotkey-trigger"

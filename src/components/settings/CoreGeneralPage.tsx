@@ -5,6 +5,10 @@ import type {
   MultiMonitorMode,
 } from "../../core/types";
 import { ALL_MODULES } from "../../modules";
+import {
+  DEFAULT_INPUT_METHOD_OPTIONS,
+  normalizeDefaultInputMethod,
+} from "../../modules/sharedSettings";
 import { ModuleIcon } from "../ModuleIcon";
 import { HotkeyPill } from "./HotkeyPill";
 import { getBridgeIconUrl } from "./settingsUtils";
@@ -19,6 +23,8 @@ const WHITELIST_MODULE_ORDER = [
   "bridge-arke",
   "bridge-tools3000",
   "bridge-argus",
+  "bridge-tailremote",
+  "bridge-mi-hyperconnect",
   "mod-system-actions",
   "mod-private-vault",
   "mod-clash-rules",
@@ -84,8 +90,9 @@ export const CoreGeneralPage: React.FC<CoreGeneralPageProps> = ({
     void onUpdateGeneral({ multiMonitorMode: mode });
   };
 
-  const defaultIme: DefaultInputMethod =
-    gen.defaultInputMethod === "zh" ? "zh" : "en";
+  const defaultIme: DefaultInputMethod = normalizeDefaultInputMethod(
+    gen.defaultInputMethod
+  );
   const setDefaultIme = (mode: DefaultInputMethod) => {
     if (defaultIme === mode) return;
     void onUpdateGeneral({ defaultInputMethod: mode });
@@ -194,49 +201,22 @@ export const CoreGeneralPage: React.FC<CoreGeneralPageProps> = ({
             <div className="row-text">
               <div className="row-title">打开搜索框默认输入法</div>
               <div className="row-sub">
-                每次呼出主搜索框时自动切换中英文输入状态（支持微信输入法、微软拼音等）
+                每次呼出主搜索框时自动切换中英文输入状态，选择「关闭」则保持输入法原有记忆（兼容微信输入法、微软拼音、搜狗、小狼毫等主流输入法）
               </div>
             </div>
           </div>
           <div className="seg-group">
-            <button
-              type="button"
-              className={`seg-btn ${defaultIme === "en" ? "active" : ""}`}
-              onClick={() => setDefaultIme("en")}
-            >
-              英文
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${defaultIme === "zh" ? "active" : ""}`}
-              onClick={() => setDefaultIme("zh")}
-            >
-              中文
-            </button>
+            {DEFAULT_INPUT_METHOD_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`seg-btn ${defaultIme === opt.value ? "active" : ""}`}
+                onClick={() => setDefaultIme(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
-        </div>
-
-        <div className="card-row">
-          <div className="row-lead">
-            <div className="row-text">
-              <div className="row-title">空搜索框显示高频速览</div>
-              <div className="row-sub">
-                刚呼出且未输入文字时，展示 Clash 实时状态开关、已置顶与常用应用
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={gen.showEmptyStateDashboard !== false}
-            aria-label="空搜索框显示高频速览"
-            className={`switch ${gen.showEmptyStateDashboard !== false ? "on" : ""}`}
-            onClick={() =>
-              void onUpdateGeneral({
-                showEmptyStateDashboard: !(gen.showEmptyStateDashboard !== false),
-              })
-            }
-          />
         </div>
 
         <div className="card-row">

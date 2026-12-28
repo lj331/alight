@@ -10,6 +10,7 @@ import type { IndexedApp } from "../../types/command";
 export type CorePageId =
   | "core:welcome"
   | "core:general"
+  | "core:dashboard"
   | "core:appearance"
   | "core:hotkeys"
   | "core:backup"
