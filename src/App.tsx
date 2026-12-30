@@ -39,7 +39,7 @@ import {
   runSyncPipeline,
 } from "./core/pipeline";
 import {
-  buildQuickDashboardRows,
+  buildQuickDashboardCards,
   normalizeDashboardQuickModules,
 } from "./core/quickDashboard";
 import { ModuleRegistry } from "./core/registry";
@@ -79,6 +79,7 @@ import { FooterBar } from "./components/FooterBar";
 import { HeroCard } from "./components/HeroCard";
 import { ModuleSubView } from "./components/ModuleSubView";
 import { OverlayScrollbar } from "./components/OverlayScrollbar";
+import { QuickDashboardGrid } from "./components/QuickDashboardGrid";
 import { ReleaseNotesBody } from "./components/ReleaseNotesBody";
 import { ResultList, flattenVisibleRows } from "./components/ResultList";
 import { SearchBar } from "./components/SearchBar";
@@ -86,6 +87,47 @@ import { SearchBar } from "./components/SearchBar";
 interface ConfirmState {
   options: ConfirmOptions;
   resolve: (ok: boolean) => void;
+}
+
+function detectQueryScopeColor(rawQuery: string): string | undefined {
+  const q = rawQuery.trimStart().toLowerCase();
+  if (!q) return undefined;
+  if (
+    q.startsWith("设置：") ||
+    q.startsWith("设置:") ||
+    q.startsWith("set:") ||
+    q.startsWith("settings:")
+  ) {
+    return "#60a5fa";
+  }
+  if (
+    q.startsWith("蓝牙：") ||
+    q.startsWith("蓝牙:") ||
+    q.startsWith("bt:") ||
+    q === "蓝牙" ||
+    q === "bt" ||
+    q === "耳机"
+  ) {
+    return "#38bdf8";
+  }
+  if (
+    q.startsWith("文件：") ||
+    q.startsWith("文件:") ||
+    q.startsWith("最近：") ||
+    q.startsWith("最近:") ||
+    q.startsWith("file:") ||
+    q.startsWith("recent:")
+  ) {
+    return "#34d399";
+  }
+  if (
+    q.startsWith("应用：") ||
+    q.startsWith("应用:") ||
+    q.startsWith("app:")
+  ) {
+    return "#ff7348";
+  }
+  return undefined;
 }
 
 export const App: React.FC = () => {
@@ -234,6 +276,43 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const launcherRef = useRef<HTMLDivElement | null>(null);
+  const bumpTimerRef = useRef<number | null>(null);
+  const [heldModifier, setHeldModifier] = useState<"ctrl" | "shift" | null>(null);
+  const [confirmPulseTick, setConfirmPulseTick] = useState(0);
+  const [boundaryBump, setBoundaryBump] = useState<"up" | "down" | null>(null);
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  const isPreviewModeRef = useRef(false);
+  isPreviewModeRef.current = isPreviewMode;
+
+  const triggerBoundaryBump = useCallback((dir: "up" | "down") => {
+    setBoundaryBump(dir);
+    if (bumpTimerRef.current !== null) {
+      window.clearTimeout(bumpTimerRef.current);
+    }
+    bumpTimerRef.current = window.setTimeout(() => {
+      setBoundaryBump(null);
+      bumpTimerRef.current = null;
+    }, 140);
+  }, []);
+
+  const handleFocusYChange = useCallback((yPx: number | null, accent?: string) => {
+    const el = launcherRef.current;
+    if (!el) return;
+    if (yPx === null || !Number.isFinite(yPx)) {
+      el.dataset.hasFocusAura = "off";
+      el.style.removeProperty("--active-hue");
+      return;
+    }
+    el.dataset.hasFocusAura = "on";
+    el.style.setProperty("--focus-y", `${yPx.toFixed(1)}px`);
+    if (accent) {
+      el.style.setProperty("--active-hue", accent);
+    } else {
+      el.style.removeProperty("--active-hue");
+    }
+  }, []);
+
   const handleQueryChange = useCallback((nextValue: string) => {
     notifyUserTyped();
     pendingClearOnHideRef.current = false;
@@ -295,6 +374,7 @@ export const App: React.FC = () => {
   const runProtectedAction = useCallback(
     (moduleId: string | undefined, fn: () => void | Promise<void>) => {
       if (actionLockedRef.current) return;
+      setConfirmPulseTick((t) => t + 1);
       if (moduleId) activeModuleIdRef.current = moduleId;
       void Promise.resolve(fn()).catch((err) => {
         showToast(err instanceof Error ? err.message : String(err), true);
@@ -526,6 +606,38 @@ export const App: React.FC = () => {
       applyDocumentTheme("system", isDark);
     });
   }, [settings.core.appearance]);
+
+  // Track held Ctrl / Shift modifiers for real-time shortcut hint pre-light
+  useEffect(() => {
+    if (!isVisible) {
+      setHeldModifier(null);
+      return;
+    }
+    const onModDown = (e: KeyboardEvent) => {
+      if (e.key === "Control") setHeldModifier("ctrl");
+      else if (e.key === "Shift") setHeldModifier("shift");
+    };
+    const onModUp = (e: KeyboardEvent) => {
+      if (e.key === "Control" || e.key === "Shift") {
+        if (e.ctrlKey) setHeldModifier("ctrl");
+        else if (e.shiftKey) setHeldModifier("shift");
+        else setHeldModifier(null);
+      }
+    };
+    const onModBlur = () => setHeldModifier(null);
+    window.addEventListener("keydown", onModDown, true);
+    window.addEventListener("keyup", onModUp, true);
+    window.addEventListener("blur", onModBlur);
+    return () => {
+      window.removeEventListener("keydown", onModDown, true);
+      window.removeEventListener("keyup", onModUp, true);
+      window.removeEventListener("blur", onModBlur);
+      if (bumpTimerRef.current !== null) {
+        window.clearTimeout(bumpTimerRef.current);
+        bumpTimerRef.current = null;
+      }
+    };
+  }, [isVisible]);
 
   // Poll memory every 2s only while main window is visible and footer memory is enabled
   useEffect(() => {
@@ -809,6 +921,11 @@ export const App: React.FC = () => {
       listen<string>("launcher://prefill", (event) => {
         prefillQuery(event.payload ?? "");
       }),
+      listen<{ active?: boolean }>("launcher://preview-mode", (event) => {
+        const active = Boolean(event.payload?.active);
+        isPreviewModeRef.current = active;
+        setIsPreviewMode(active);
+      }),
       listen<{ commandId?: string }>(
         "launcher://command-triggered",
         (event) => {
@@ -1028,8 +1145,13 @@ export const App: React.FC = () => {
     if (effectiveAsyncItems.length > 0) {
       const asyncModuleIds = new Set(effectiveAsyncItems.map((item) => item.moduleId));
       const seen = new Set<string>();
-      for (const item of [...syncResult.items, ...effectiveAsyncItems]) {
-        if (item.isPlaceholder && asyncModuleIds.has(item.moduleId)) continue;
+      for (const item of effectiveAsyncItems) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        combined.push(item);
+      }
+      for (const item of syncResult.items) {
+        if (item.isPlaceholder || asyncModuleIds.has(item.moduleId)) continue;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         combined.push(item);
@@ -1051,12 +1173,12 @@ export const App: React.FC = () => {
   const showEmptyDashboard =
     settings.core.general.showEmptyStateDashboard !== false;
 
-  const emptyDashboardItems = useMemo(() => {
+  const quickDashboardCards = useMemo(() => {
     if (!isEmptyRootQuery || !showEmptyDashboard) {
       return [];
     }
 
-    const rows = buildQuickDashboardRows({
+    return buildQuickDashboardCards({
       settings,
       clashStatus,
       vaultStatus: vaultQuickStatus,
@@ -1141,6 +1263,24 @@ export const App: React.FC = () => {
       },
       onOpenSubView: openSubView,
     });
+  }, [
+    bridgesStatus,
+    clashStatus,
+    hideWindow,
+    isEmptyRootQuery,
+    miQuickStatus,
+    openSubView,
+    settings,
+    showEmptyDashboard,
+    showHud,
+    tailremoteQuickStatus,
+    vaultQuickStatus,
+  ]);
+
+  const emptyDashboardAppItems = useMemo(() => {
+    if (!isEmptyRootQuery || !showEmptyDashboard) {
+      return [];
+    }
 
     const showApps = settings.core.general.dashboardShowApps !== false;
     const rawLimit = settings.core.general.dashboardAppLimit;
@@ -1155,40 +1295,30 @@ export const App: React.FC = () => {
         "mod-app-launcher",
         runtime
       );
-      rows.push(
-        ...buildEmptyDashboardApps(
-          indexedApps,
-          appUsage,
-          pinnedIds,
-          appCtx,
-          appLimit
-        )
+      return buildEmptyDashboardApps(
+        indexedApps,
+        appUsage,
+        pinnedIds,
+        appCtx,
+        appLimit
       );
     }
 
-    return rows;
+    return [];
   }, [
     appUsage,
-    bridgesStatus,
-    clashStatus,
-    hideWindow,
     indexedApps,
     isEmptyRootQuery,
-    miQuickStatus,
-    openSubView,
     pinnedIds,
     registry,
     runtime,
     settings,
     showEmptyDashboard,
-    showHud,
-    tailremoteQuickStatus,
-    vaultQuickStatus,
   ]);
 
   const displayItems = useMemo(() => {
     if (isEmptyRootQuery) {
-      return showEmptyDashboard ? emptyDashboardItems : [];
+      return showEmptyDashboard ? emptyDashboardAppItems : [];
     }
     if (
       !syncResult.hero &&
@@ -1201,7 +1331,7 @@ export const App: React.FC = () => {
     }
     return mergedItems;
   }, [
-    emptyDashboardItems,
+    emptyDashboardAppItems,
     isAsyncLoading,
     isEmptyRootQuery,
     mergedItems,
@@ -1220,6 +1350,25 @@ export const App: React.FC = () => {
     }
     setExpandedGroupIds(autoExpanded);
   }, [query, isVisible]);
+
+  useEffect(() => {
+    if (asyncItems.length === 0) return;
+    const toExpand = asyncItems
+      .filter((row) => row.defaultExpanded && row.children && row.children.length > 0)
+      .map((row) => row.id);
+    if (toExpand.length === 0) return;
+    setExpandedGroupIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of toExpand) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [asyncItems]);
 
   const toggleGroup = useCallback((groupId: string) => {
     setExpandedGroupIds((prev) => {
@@ -1260,17 +1409,57 @@ export const App: React.FC = () => {
     drawerExpanded && heroDrawerItems.length > 0 && drawerActiveIndex >= 0
       ? Math.min(drawerActiveIndex, heroDrawerItems.length - 1)
       : -1;
+  const quickCardCount = isEmptyRootQuery ? quickDashboardCards.length : 0;
+  const totalFocusable = quickCardCount + visibleEntries.length;
   const heroOwnsEnter =
     heroExists && !hasMovedList && effectiveDrawerActiveIndex < 0;
-  const effectiveActiveIndex =
-    visibleEntries.length === 0
+  const effectiveFocusIndex =
+    totalFocusable === 0
       ? -1
-      : Math.min(Math.max(0, activeIndex), visibleEntries.length - 1);
+      : Math.min(Math.max(0, activeIndex), totalFocusable - 1);
+  const activeCardIndex =
+    !heroOwnsEnter && effectiveFocusIndex >= 0 && effectiveFocusIndex < quickCardCount
+      ? effectiveFocusIndex
+      : -1;
+  const activeCard =
+    activeCardIndex >= 0 ? quickDashboardCards[activeCardIndex] : undefined;
+  const effectiveActiveIndex =
+    effectiveFocusIndex >= quickCardCount
+      ? effectiveFocusIndex - quickCardCount
+      : -1;
+
+  useEffect(() => {
+    if (
+      currentView.type !== "root" ||
+      heroOwnsEnter ||
+      totalFocusable === 0 ||
+      effectiveFocusIndex < 0
+    ) {
+      handleFocusYChange(null);
+    }
+  }, [
+    currentView.type,
+    effectiveFocusIndex,
+    handleFocusYChange,
+    heroOwnsEnter,
+    totalFocusable,
+  ]);
 
   const footerHint = useMemo(() => {
-    if (currentView.type !== "root" || heroOwnsEnter || effectiveActiveIndex < 0) {
+    if (currentView.type !== "root" || heroOwnsEnter) {
       return undefined;
     }
+    if (activeCard) {
+      const parts: string[] = [];
+      if (quickCardCount > 1) parts.push("←→ 切换卡片");
+      parts.push(`Enter ${activeCard.primaryActionLabel}`);
+      if (activeCard.secondaryActionLabel) {
+        parts.push(`Ctrl+Enter ${activeCard.secondaryActionLabel}`);
+      }
+      if (visibleEntries.length > 0) parts.push("↓ 常用应用");
+      return parts.join(" · ");
+    }
+    if (effectiveActiveIndex < 0) return undefined;
     const entry = visibleEntries[effectiveActiveIndex];
     if (!entry) return undefined;
     const hasChildren = Boolean(entry.item.children && entry.item.children.length > 0);
@@ -1282,10 +1471,12 @@ export const App: React.FC = () => {
     }
     return undefined;
   }, [
+    activeCard,
     currentView.type,
     effectiveActiveIndex,
     expandedGroupIds,
     heroOwnsEnter,
+    quickCardCount,
     visibleEntries,
   ]);
 
@@ -1371,7 +1562,21 @@ export const App: React.FC = () => {
           return;
         }
         if (expandedGroupIds.size > 0) {
+          const curEntry =
+            effectiveActiveIndex >= 0 ? visibleEntries[effectiveActiveIndex] : undefined;
+          if (curEntry?.isChild && curEntry.parentId) {
+            const parentIdx = displayItems.findIndex((r) => r.id === curEntry.parentId);
+            if (parentIdx >= 0) {
+              setActiveIndex(quickCardCount + parentIdx);
+            }
+          }
           setExpandedGroupIds(new Set());
+          return;
+        }
+        if (isPreviewModeRef.current) {
+          if (queryRef.current.length > 0) {
+            handleQueryChange("");
+          }
           return;
         }
         void hideWindow();
@@ -1484,16 +1689,33 @@ export const App: React.FC = () => {
           }
           return;
         }
-        if (visibleEntries.length > 0) {
+        if (totalFocusable > 0) {
           e.preventDefault();
           refocusInput();
           setNavSource("keyboard");
           if (heroOwnsEnter) {
             setHasMovedList(true);
             setActiveIndex(0);
+          } else if (activeCardIndex >= 0) {
+            setHasMovedList(true);
+            if (activeCardIndex + 4 < quickCardCount) {
+              setActiveIndex(activeCardIndex + 4);
+            } else if (visibleEntries.length > 0) {
+              setActiveIndex(quickCardCount);
+            } else {
+              triggerBoundaryBump("down");
+            }
+          } else if (totalFocusable === 1 || effectiveFocusIndex >= totalFocusable - 1) {
+            setHasMovedList(true);
+            if (totalFocusable === 1) {
+              triggerBoundaryBump("down");
+            } else {
+              triggerBoundaryBump("down");
+              setActiveIndex(0);
+            }
           } else {
             setHasMovedList(true);
-            setActiveIndex((prev) => (prev + 1) % visibleEntries.length);
+            setActiveIndex(effectiveFocusIndex + 1);
           }
         }
         return;
@@ -1513,23 +1735,59 @@ export const App: React.FC = () => {
           }
           return;
         }
-        if (heroExists && hasMovedList && effectiveActiveIndex === 0) {
+        if (heroExists && hasMovedList && effectiveFocusIndex === 0) {
           e.preventDefault();
           refocusInput();
           setHasMovedList(false);
           setActiveIndex(0);
           return;
         }
-        if (visibleEntries.length > 0) {
+        if (totalFocusable > 0) {
           e.preventDefault();
           refocusInput();
           setNavSource("keyboard");
           setHasMovedList(true);
-          setActiveIndex(
-            (prev) => (prev - 1 + visibleEntries.length) % visibleEntries.length
-          );
+          if (activeCardIndex >= 0) {
+            if (activeCardIndex - 4 >= 0) {
+              setActiveIndex(activeCardIndex - 4);
+            } else if (visibleEntries.length > 0) {
+              triggerBoundaryBump("up");
+              setActiveIndex(totalFocusable - 1);
+            } else {
+              triggerBoundaryBump("up");
+            }
+          } else if (effectiveFocusIndex === quickCardCount && quickCardCount > 0) {
+            setActiveIndex(0);
+          } else if (totalFocusable === 1 || effectiveFocusIndex <= 0) {
+            triggerBoundaryBump("up");
+            setActiveIndex(totalFocusable - 1);
+          } else {
+            setActiveIndex(effectiveFocusIndex - 1);
+          }
         }
         return;
+      }
+
+      // Horizontal keyboard navigation on Quick Dashboard cards
+      if (
+        activeCardIndex >= 0 &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey
+      ) {
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          setNavSource("keyboard");
+          setActiveIndex((activeCardIndex + 1) % quickCardCount);
+          return;
+        }
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          setNavSource("keyboard");
+          setActiveIndex((activeCardIndex - 1 + quickCardCount) % quickCardCount);
+          return;
+        }
       }
 
       const selectedEntry =
@@ -1557,7 +1815,7 @@ export const App: React.FC = () => {
             toggleGroup(selected.id);
           } else {
             setNavSource("keyboard");
-            setActiveIndex(effectiveActiveIndex + 1);
+            setActiveIndex(quickCardCount + effectiveActiveIndex + 1);
           }
           return;
         }
@@ -1584,7 +1842,7 @@ export const App: React.FC = () => {
               (entry) => entry.item.id === selectedEntry.parentId
             );
             toggleGroup(selectedEntry.parentId);
-            if (parentIdx >= 0) setActiveIndex(parentIdx);
+            if (parentIdx >= 0) setActiveIndex(quickCardCount + parentIdx);
             return;
           }
           if (
@@ -1605,6 +1863,7 @@ export const App: React.FC = () => {
         const candidate = (!heroOwnsEnter ? selected : undefined) ?? visibleEntries[0]?.item;
         if (!candidate) return;
         if (candidate.children && candidate.children.length > 0) {
+          setConfirmPulseTick((t) => t + 1);
           toggleGroup(candidate.id);
           return;
         }
@@ -1746,6 +2005,11 @@ export const App: React.FC = () => {
             return;
           }
         }
+        if (activeCard?.onSecondaryAction) {
+          e.preventDefault();
+          runProtectedAction(activeCard.moduleId, activeCard.onSecondaryAction);
+          return;
+        }
         if (!heroOwnsEnter && selected?.onShiftAction) {
           e.preventDefault();
           runProtectedAction(selected.moduleId, selected.onShiftAction);
@@ -1767,6 +2031,11 @@ export const App: React.FC = () => {
       ) {
         if (actionLockedRef.current) {
           e.preventDefault();
+          return;
+        }
+        if (activeCard?.onSecondaryAction) {
+          e.preventDefault();
+          runProtectedAction(activeCard.moduleId, activeCard.onSecondaryAction);
           return;
         }
         if (!heroOwnsEnter && selected?.onSecondaryAction) {
@@ -1810,6 +2079,11 @@ export const App: React.FC = () => {
             e.preventDefault();
             runProtectedAction(syncResult.hero.moduleId, syncResult.hero.onPrimaryAction);
           }
+          return;
+        }
+        if (activeCard) {
+          e.preventDefault();
+          runProtectedAction(activeCard.moduleId, activeCard.onPrimaryAction);
           return;
         }
         if (selected) {
@@ -1882,13 +2156,17 @@ export const App: React.FC = () => {
       window.removeEventListener("keydown", onEscapeBubble, false);
     };
   }, [
+    activeCard,
+    activeCardIndex,
     autoExpandDrawer,
     backfillHotkey,
     copyHotkey,
     currentView.type,
+    displayItems,
     drawerExpanded,
     effectiveActiveIndex,
     effectiveDrawerActiveIndex,
+    effectiveFocusIndex,
     expandedGroupIds,
     handleQueryChange,
     hasMovedList,
@@ -1901,6 +2179,7 @@ export const App: React.FC = () => {
     openSettingsWindow,
     popSubView,
     query,
+    quickCardCount,
     refocusInput,
     registry,
     resolveConfirm,
@@ -1908,6 +2187,8 @@ export const App: React.FC = () => {
     settings,
     showHud,
     toggleGroup,
+    totalFocusable,
+    triggerBoundaryBump,
     visibleEntries,
     showToast,
     syncResult.hero,
@@ -1940,6 +2221,12 @@ export const App: React.FC = () => {
 
   const isSolid = settings.core.appearance.material === "solid";
   const isMica = settings.core.appearance.material === "mica";
+  const glassPreset = settings.core.appearance.glassPreset || "native";
+  const specularRimOn = settings.core.appearance.specularRim !== false;
+  const keyboardFxOn = settings.core.appearance.keyboardFx !== false;
+  const contrastGuardOn = settings.core.appearance.contrastGuard !== false;
+  const opticalIconOn = settings.core.appearance.opticalIconBalance !== false;
+  const scopeColor = useMemo(() => detectQueryScopeColor(query), [query]);
   const showUpdateBanner = Boolean(
     currentView.type === "root" &&
       updateStatus?.hasUpdate &&
@@ -1997,9 +2284,19 @@ export const App: React.FC = () => {
 
   return (
     <div
+      ref={launcherRef}
       className={`launcher ${isSolid ? "is-solid" : isMica ? "is-mica" : ""} ${!isVisible ? "is-hidden" : ""}`}
+      data-preset={isSolid ? "solid" : glassPreset}
+      data-rim={specularRimOn ? "on" : "off"}
+      data-kbd-fx={keyboardFxOn ? "on" : "off"}
+      data-contrast-guard={contrastGuardOn ? "on" : "off"}
+      data-optical-icon={opticalIconOn ? "on" : "off"}
+      data-mod-held={heldModifier ?? undefined}
+      data-preview={isPreviewMode ? "on" : undefined}
       onMouseDown={handleLauncherMouseDown}
     >
+      <div className="launcher-glass-sheen" aria-hidden="true" />
+      <div className="launcher-kbd-rim-aura" aria-hidden="true" />
       {currentView.type === "subview" ? (
         <ModuleSubView
           entry={currentView}
@@ -2016,6 +2313,8 @@ export const App: React.FC = () => {
             inputRef={inputRef}
             value={query}
             toggleHotkey={toggleHotkey}
+            scopeColor={scopeColor}
+            disableDrag={isPreviewMode}
             onChange={handleQueryChange}
             onCompositionStart={() => {
               notifyUserTyped();
@@ -2088,22 +2387,53 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {quickCardCount > 0 && (
+                <QuickDashboardGrid
+                  cards={quickDashboardCards}
+                  activeCardIndex={activeCardIndex}
+                  shouldScrollActive={navSource === "keyboard"}
+                  isKeyboardNav={navSource === "keyboard"}
+                  shownTick={shownTick}
+                  keyboardFx={keyboardFxOn}
+                  confirmPulseTick={confirmPulseTick}
+                  onFocusYChange={handleFocusYChange}
+                  onHoverCard={(idx) => {
+                    setNavSource("mouse");
+                    setActiveIndex(idx);
+                    if (!heroExists) {
+                      setHasMovedList(true);
+                    }
+                  }}
+                  onExecuteCard={(card) => {
+                    runProtectedAction(card.moduleId, card.onPrimaryAction);
+                  }}
+                />
+              )}
+
               <ResultList
                 items={displayItems}
                 activeIndex={heroOwnsEnter ? -1 : effectiveActiveIndex}
                 shouldScrollActive={navSource === "keyboard"}
+                isKeyboardNav={navSource === "keyboard"}
+                hasQuickGridAbove={quickCardCount > 0}
+                shownTick={shownTick}
                 hasAppsLoaded={hasAppsLoaded}
                 query={query}
                 isAsyncLoading={isAsyncLoading}
                 hideEmptyState={
                   Boolean(syncResult.hero) ||
+                  quickCardCount > 0 ||
                   (isEmptyRootQuery && !showEmptyDashboard)
                 }
                 expandedGroupIds={expandedGroupIds}
+                keyboardFx={keyboardFxOn}
+                confirmPulseTick={confirmPulseTick}
+                boundaryBump={boundaryBump}
+                onFocusYChange={handleFocusYChange}
                 onToggleGroup={toggleGroup}
                 onHoverIndex={(idx) => {
                   setNavSource("mouse");
-                  setActiveIndex(idx);
+                  setActiveIndex(quickCardCount + idx);
                   if (!heroExists) {
                     setHasMovedList(true);
                   }

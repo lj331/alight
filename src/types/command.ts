@@ -4,6 +4,7 @@ export interface AppEntry {
   path: string;
   source: "user" | "common" | "custom";
   iconDataUrl: string | null;
+  iconIsMonochrome?: boolean;
 }
 
 export interface IndexedApp extends AppEntry {

@@ -42,9 +42,23 @@ function calcRecencyBoost(entry?: AppUsageEntry): number {
   return recency + freq;
 }
 
+const APP_PREFIXES = ["应用：", "应用:", "app:"];
+
+function parseAppPrefix(raw: string): { isPrefix: boolean; rest: string } {
+  const trimmed = raw.trimStart();
+  const lower = trimmed.toLowerCase();
+  for (const prefix of APP_PREFIXES) {
+    if (lower.startsWith(prefix)) {
+      return { isPrefix: true, rest: trimmed.slice(prefix.length).trim() };
+    }
+  }
+  return { isPrefix: false, rest: trimmed.trim() };
+}
+
 function isWeChatApp(app: IndexedApp): boolean {
   const lower = app.nameLower;
-  return lower.includes("微信") || lower.includes("wechat");
+  if (lower.includes("企业")) return false;
+  return lower.includes("微信") || lower.includes("wechat") || lower.includes("weixin");
 }
 
 export function findWeChatApp(apps: IndexedApp[]): IndexedApp | undefined {
@@ -88,9 +102,8 @@ function resolveShortcutApp(
   return undefined;
 }
 
-export function formatPinnedTagText(entry?: AppUsageEntry): string {
-  const usageTag = formatUsageTag(entry);
-  return usageTag ? `置顶 · ${usageTag}` : "置顶";
+export function formatPinnedTagText(_entry?: AppUsageEntry): string {
+  return "置顶";
 }
 
 function buildShortcutMap(
@@ -263,7 +276,7 @@ function appToRow(
     pinnedTagOnly?: boolean;
   }
 ): ResultRowModel {
-  const openWithArke = ctx.getConfig<boolean>("openFolderWithArke", true);
+  const isWeChat = isWeChatApp(app);
   const usageTag = formatUsageTag(options?.usageEntry);
   const sourceTag =
     app.source === "user"
@@ -271,11 +284,7 @@ function appToRow(
       : app.source === "custom"
       ? "自定义"
       : "系统应用";
-  const tagText = options?.isPinned
-    ? options?.pinnedTagOnly
-      ? "置顶"
-      : formatPinnedTagText(options?.usageEntry)
-    : usageTag ?? sourceTag;
+  const tagText = options?.isPinned ? "置顶" : usageTag ?? sourceTag;
 
   return {
     id: `app:${app.id}`,
@@ -287,11 +296,12 @@ function appToRow(
     highlights,
     icon: "mod-app-launcher",
     iconDataUrl: app.iconDataUrl,
+    iconIsMonochrome: app.iconIsMonochrome,
     tagText,
     hotkey: options?.hotkey || undefined,
     primaryActionLabel: "打开",
-    secondaryActionLabel: openWithArke ? "打开目录" : "打开目录",
-    shiftActionLabel: "复制路径",
+    secondaryActionLabel: "打开目录",
+    shiftActionLabel: isWeChat ? "强制新开" : "复制路径",
     onPrimaryAction: async () => {
       await ctx.hideLauncher();
       try {
@@ -299,7 +309,7 @@ function appToRow(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         ctx.log("error", `启动应用失败（${app.name}）：${msg}`);
-        ctx.showToast(`启动应用失败：${msg}`, true);
+        ctx.showHud(`启动应用失败：${msg}`, "warn");
       }
     },
     onSecondaryAction: async () => {
@@ -312,12 +322,26 @@ function appToRow(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         ctx.log("error", `打开所在目录失败（${app.name}）：${msg}`);
-        ctx.showToast(`打开所在目录失败：${msg}`, true);
+        ctx.showHud(`打开所在目录失败：${msg}`, "warn");
       }
     },
-    onShiftAction: async () => {
-      await ctx.copyAndHide(app.path, `已复制路径：${app.name}`);
-    },
+    onShiftAction: isWeChat
+      ? async () => {
+          await ctx.hideLauncher();
+          try {
+            await ctx.invokeNative("launch_app", {
+              path: app.path,
+              forceNew: true,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            ctx.log("error", `强制新开微信失败：${msg}`);
+            ctx.showHud(`强制新开失败：${msg}`, "warn");
+          }
+        }
+      : async () => {
+          await ctx.copyAndHide(app.path, `已复制路径：${app.name}`);
+        },
   };
 }
 
@@ -382,7 +406,8 @@ export const appLauncherModule: LauncherModule = {
     const usage = ctx.getAppUsage();
     const { shortcuts, pathToShortcut } = buildShortcutMap(apps, ctx);
 
-    const trimmed = query.trim();
+    const { isPrefix: isAppPrefix, rest: appQuery } = parseAppPrefix(query);
+    const trimmed = appQuery;
     if (!trimmed) {
       const mruApps: Array<{ app: IndexedApp; entry: AppUsageEntry }> = [];
       for (const app of apps) {
@@ -419,9 +444,10 @@ export const appLauncherModule: LauncherModule = {
         ordered.push({ app, entry: usage[normalizePathKey(app.path)] });
       }
 
+      const emptyBaseScore = isAppPrefix ? 1200 : 100;
       return ordered.map((item, idx) => {
         const scMeta = pathToShortcut.get(normalizePathKey(item.app.path));
-        return appToRow(item.app, 100 - idx, [], ctx, {
+        return appToRow(item.app, emptyBaseScore - idx, [], ctx, {
           commandId: scMeta?.commandId,
           hotkey: scMeta?.hotkey,
           usageEntry: item.entry,
@@ -435,11 +461,12 @@ export const appLauncherModule: LauncherModule = {
     });
 
     const rowsByAppId = new Map<string, ResultRowModel>();
+    const prefixBoost = isAppPrefix ? 1200 : 0;
     for (const m of matches) {
       const key = normalizePathKey(m.app.path);
       const entry = usage[key];
       const scMeta = pathToShortcut.get(key);
-      const boostedScore = m.score + calcRecencyBoost(entry);
+      const boostedScore = m.score + calcRecencyBoost(entry) + prefixBoost;
       rowsByAppId.set(
         m.app.id,
         appToRow(m.app, boostedScore, m.highlights, ctx, {

@@ -75,6 +75,7 @@ interface CommandSettingRowProps {
   commandId: string;
   iconKey?: string;
   iconDataUrl?: string | null;
+  iconIsMonochrome?: boolean;
   fallbackText?: string;
   badgeColor?: string;
   title: string;
@@ -103,6 +104,7 @@ export const CommandSettingRow: React.FC<CommandSettingRowProps> = ({
   commandId,
   iconKey,
   iconDataUrl,
+  iconIsMonochrome,
   fallbackText,
   badgeColor,
   title,
@@ -135,6 +137,7 @@ export const CommandSettingRow: React.FC<CommandSettingRowProps> = ({
         <ModuleIcon
           iconKey={iconKey}
           dataUrl={iconDataUrl}
+          iconIsMonochrome={iconIsMonochrome}
           fallbackText={fallbackText}
           badgeColor={badgeColor}
           size="sm"

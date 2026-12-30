@@ -88,3 +88,9 @@ html[data-theme="light"] .result-row.is-active .kite-icon-tile[data-kind="image"
     0 2px 6px rgba(15, 23, 42, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.98);
 }
+
+/* Invert pure-white monochrome app glyphs on light theme when optical icon balance is enabled */
+html[data-theme="light"] .launcher:not([data-optical-icon="off"]) .kite-icon-tile[data-kind="image"] img[data-monochrome="true"],
+html[data-theme="light"] .settings-win .kite-icon-tile[data-kind="image"] img[data-monochrome="true"] {
+  filter: invert(1) brightness(0.16);
+}

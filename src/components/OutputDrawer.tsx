@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import type { HeroDrawerSpec } from "../core/types";
+import { usePointerMoveIntent } from "../core/usePointerMoveIntent";
 import { OverlayScrollbar } from "./OverlayScrollbar";
 
 interface OutputDrawerProps {
@@ -30,6 +31,7 @@ export const OutputDrawer: React.FC<OutputDrawerProps> = ({
   onSelectIndex,
 }) => {
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const checkPointerMoved = usePointerMoveIntent(`${drawer.items.length}|${activeIndex}`);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -101,7 +103,12 @@ export const OutputDrawer: React.FC<OutputDrawerProps> = ({
                 className={`history-row ${isActive ? "is-active" : ""}`}
                 role="option"
                 aria-selected={isActive}
-                onMouseEnter={() => onHoverIndex?.(idx)}
+                onMouseMove={(e) => {
+                  if (!checkPointerMoved(e)) return;
+                  if (idx !== activeIndex) {
+                    onHoverIndex?.(idx);
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (onSelectIndex) {

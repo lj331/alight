@@ -144,7 +144,7 @@ export const HeroCard: React.FC<HeroCardProps> = ({
           {hero.status === "ok" && (
             <div className="shortcut-hint-stack" aria-hidden="true">
               {(!isCalc || copyHotkey) && (
-                <div className="shortcut-hint-line">
+                <div className="shortcut-hint-line" data-mod="primary">
                   <span className="shortcut-hint-key">
                     {isCalc ? compactHotkeyLabel(copyHotkey) : "Enter"}
                   </span>{" "}
@@ -153,7 +153,16 @@ export const HeroCard: React.FC<HeroCardProps> = ({
               )}
               {isCalc && hero.onSecondaryAction ? (
                 backfillHotkey ? (
-                  <div className="shortcut-hint-line">
+                  <div
+                    className="shortcut-hint-line"
+                    data-mod={
+                      /ctrl/i.test(backfillHotkey)
+                        ? "ctrl"
+                        : /shift/i.test(backfillHotkey)
+                        ? "shift"
+                        : undefined
+                    }
+                  >
                     <span className="shortcut-hint-key">
                       {compactHotkeyLabel(backfillHotkey)}
                     </span>{" "}

@@ -9,6 +9,7 @@ export type MultiMonitorMode = "cursor" | "primary";
 export type IdleMemoryMode = "standby" | "zero";
 export type DefaultInputMethod = "en" | "zh" | "off";
 export type ThemeMode = "system" | "dark" | "light";
+export type GlassPreset = "crystal" | "native" | "frosted" | "solid";
 export type CommandScope = "global" | "window";
 
 export interface MemoryBreakdown {
@@ -92,6 +93,11 @@ export interface CoreAppearanceSettings {
   glassOpacity: number;
   accentColor: string;
   showMemoryInFooter: boolean;
+  glassPreset: GlassPreset;
+  specularRim: boolean;
+  keyboardFx: boolean;
+  contrastGuard: boolean;
+  opticalIconBalance: boolean;
 }
 
 export interface CoreBackupSettings {
@@ -365,6 +371,7 @@ export interface ResultRowModel {
   highlights?: HighlightRange[];
   icon?: string;
   iconDataUrl?: string | null;
+  iconIsMonochrome?: boolean;
   badgeText?: string;
   badgeColor?: string;
   tagText?: string;

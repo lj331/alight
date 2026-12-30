@@ -42,6 +42,8 @@ pub struct AppEntry {
     pub path: String,
     pub source: String, // "user" | "common"
     pub icon_data_url: Option<String>,
+    #[serde(default)]
+    pub icon_is_monochrome: bool,
 }
 
 fn is_filtered_name(name_lower: &str) -> bool {
@@ -219,14 +221,124 @@ pub fn resolve_lnk_target(path: &Path) -> Option<PathBuf> {
     }
 }
 
-unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
+const ICON_NORMALIZE_SIZE: usize = 48;
+
+/// Trims transparent padding, optically balances silhouette mass density, and
+/// detects pure-white monochrome glyphs so light themes can invert them cleanly.
+pub(crate) fn normalize_icon_rgba(src: &[u8], w: usize, h: usize) -> (Vec<u8>, u32, u32, bool) {
+    let Some(expected_len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+        return (src.to_vec(), w as u32, h as u32, false);
+    };
+    if w == 0 || h == 0 || src.len() < expected_len {
+        return (src.to_vec(), w as u32, h as u32, false);
+    }
+
+    let mut left = w;
+    let mut top = h;
+    let mut right = 0usize;
+    let mut bottom = 0usize;
+    let mut mass = 0u64;
+    let mut mono_samples = 0usize;
+    let mut is_white_mono = true;
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let r = src[idx];
+            let g = src[idx + 1];
+            let b = src[idx + 2];
+            let a = src[idx + 3];
+            if a >= 16 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+                mass += u64::from(a);
+            }
+            if a >= 160 {
+                mono_samples += 1;
+                let max_c = r.max(g).max(b);
+                let min_c = r.min(g).min(b);
+                if min_c < 225 || max_c - min_c > 22 {
+                    is_white_mono = false;
+                }
+            }
+        }
+    }
+
+    if mass == 0 || right <= left || bottom <= top {
+        return (src.to_vec(), w as u32, h as u32, false);
+    }
+    let is_monochrome = is_white_mono && mono_samples >= 8;
+
+    let side = (right - left).max(bottom - top) as f32;
+    let density = (mass as f32 / 255.0).sqrt() / side;
+    let ratio = (0.84 / (0.42 + 0.58 * density)).clamp(0.72, 0.96);
+
+    let out = ICON_NORMALIZE_SIZE;
+    let scale = (out as f32 * ratio) / side;
+    let center_src_x = (left + right) as f32 * 0.5;
+    let center_src_y = (top + bottom) as f32 * 0.5;
+    let center_dst = out as f32 * 0.5;
+
+    let sample_pm = |sx: i32, sy: i32| -> [f32; 4] {
+        if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+            return [0.0; 4];
+        }
+        let idx = (sy as usize * w + sx as usize) * 4;
+        let a = src[idx + 3] as f32 / 255.0;
+        [
+            src[idx] as f32 * a,
+            src[idx + 1] as f32 * a,
+            src[idx + 2] as f32 * a,
+            a,
+        ]
+    };
+
+    let mut dst = vec![0u8; out * out * 4];
+    for dy in 0..out {
+        for dx in 0..out {
+            let sx = center_src_x + ((dx as f32 + 0.5) - center_dst) / scale - 0.5;
+            let sy = center_src_y + ((dy as f32 + 0.5) - center_dst) / scale - 0.5;
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+
+            let p00 = sample_pm(x0, y0);
+            let p10 = sample_pm(x0 + 1, y0);
+            let p01 = sample_pm(x0, y0 + 1);
+            let p11 = sample_pm(x0 + 1, y0 + 1);
+
+            let mut out_pm = [0.0f32; 4];
+            for c in 0..4 {
+                let top_v = p00[c] * (1.0 - fx) + p10[c] * fx;
+                let bot_v = p01[c] * (1.0 - fx) + p11[c] * fx;
+                out_pm[c] = top_v * (1.0 - fy) + bot_v * fy;
+            }
+
+            let out_idx = (dy * out + dx) * 4;
+            let a = out_pm[3].clamp(0.0, 1.0);
+            if a > 0.001 {
+                dst[out_idx] = (out_pm[0] / a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 1] = (out_pm[1] / a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 2] = (out_pm[2] / a).round().clamp(0.0, 255.0) as u8;
+                dst[out_idx + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    (dst, out as u32, out as u32, is_monochrome)
+}
+
+unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<(String, bool)> {
     let mut info = ICONINFO::default();
     if GetIconInfo(hicon, &mut info).is_err() {
         let _ = DestroyIcon(hicon);
         return None;
     }
 
-    let mut png_url = None;
+    let mut png_res = None;
     if !info.hbmColor.is_invalid() {
         let mut bm = BITMAP::default();
         let got = GetObjectW(
@@ -292,21 +404,22 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
                     }
                 }
 
+                let (norm_buf, out_w, out_h, is_mono) = normalize_icon_rgba(&buf, width, height);
+
                 let mut encoded = Vec::new();
                 let write_ok = {
-                    let mut encoder =
-                        png::Encoder::new(&mut encoded, width as u32, height as u32);
+                    let mut encoder = png::Encoder::new(&mut encoded, out_w, out_h);
                     encoder.set_color(png::ColorType::Rgba);
                     encoder.set_depth(png::BitDepth::Eight);
                     match encoder.write_header() {
-                        Ok(mut writer) => writer.write_image_data(&buf).is_ok(),
+                        Ok(mut writer) => writer.write_image_data(&norm_buf).is_ok(),
                         Err(_) => false,
                     }
                 };
                 if write_ok {
-                    png_url = Some(format!(
-                        "data:image/png;base64,{}",
-                        BASE64.encode(&encoded)
+                    png_res = Some((
+                        format!("data:image/png;base64,{}", BASE64.encode(&encoded)),
+                        is_mono,
                     ));
                 }
             } else {
@@ -323,10 +436,10 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
     }
     let _ = DestroyIcon(hicon);
 
-    png_url
+    png_res
 }
 
-fn extract_icon_from_path_index(path: &Path, icon_idx: i32) -> Option<String> {
+fn extract_icon_from_path_index(path: &Path, icon_idx: i32) -> Option<(String, bool)> {
     let wide = to_wide_null(&path.to_string_lossy());
     unsafe {
         let mut large_icon = HICON::default();
@@ -344,7 +457,7 @@ fn extract_icon_from_path_index(path: &Path, icon_idx: i32) -> Option<String> {
     None
 }
 
-fn extract_icon_from_path(path: &Path) -> Option<String> {
+fn extract_icon_from_path(path: &Path) -> Option<(String, bool)> {
     let wide = to_wide_null(&path.to_string_lossy());
     unsafe {
         let mut shfi = SHFILEINFOW::default();
@@ -362,7 +475,7 @@ fn extract_icon_from_path(path: &Path) -> Option<String> {
     }
 }
 
-fn extract_icon_data_url(lnk_path: &Path) -> Option<String> {
+fn extract_icon_data_url(lnk_path: &Path) -> Option<(String, bool)> {
     // Prefer resolved target (.exe / .ico / .dll) to avoid Windows shortcut overlay arrow
     if let Some((target, icon_idx)) = resolve_lnk_icon_or_target(lnk_path) {
         let is_dll = target
@@ -371,12 +484,12 @@ fn extract_icon_data_url(lnk_path: &Path) -> Option<String> {
             .map(|e| e.eq_ignore_ascii_case("dll"))
             .unwrap_or(false);
         if icon_idx != 0 || is_dll {
-            if let Some(url) = extract_icon_from_path_index(&target, icon_idx) {
-                return Some(url);
+            if let Some(res) = extract_icon_from_path_index(&target, icon_idx) {
+                return Some(res);
             }
         }
-        if let Some(url) = extract_icon_from_path(&target) {
-            return Some(url);
+        if let Some(res) = extract_icon_from_path(&target) {
+            return Some(res);
         }
     }
     extract_icon_from_path(lnk_path)
@@ -388,7 +501,7 @@ pub fn extract_exe_icon_data_url(path: &Path) -> Option<String> {
     }
     // ExtractIconExW returns None when an exe has no embedded icon resource,
     // avoiding Windows' generic white-window placeholder icon from SHGetFileInfoW.
-    extract_icon_from_path_index(path, 0)
+    extract_icon_from_path_index(path, 0).map(|(url, _)| url)
 }
 
 fn open_file_dialog(
@@ -631,13 +744,17 @@ pub fn scan_start_menu_apps_with_dirs(extra_dirs: &[String]) -> Vec<AppEntry> {
             }
             let path_str = file.to_string_lossy().to_string();
             let id = format!("{source}:{}", path_str.to_lowercase());
-            let icon_data_url = extract_icon_data_url(&file);
+            let (icon_data_url, icon_is_monochrome) = match extract_icon_data_url(&file) {
+                Some((url, mono)) => (Some(url), mono),
+                None => (None, false),
+            };
             apps.push(AppEntry {
                 id,
                 name,
                 path: path_str,
                 source: source.to_string(),
                 icon_data_url,
+                icon_is_monochrome,
             });
         }
     }
@@ -712,6 +829,43 @@ pub fn open_http_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn is_valid_ms_settings_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    let Some(rest) = trimmed.strip_prefix("ms-settings:") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b':' | b'/'))
+}
+
+pub fn open_ms_settings(uri: &str) -> Result<(), String> {
+    let trimmed = uri.trim();
+    if !is_valid_ms_settings_uri(trimmed) {
+        return Err("设置页面地址格式无效。".into());
+    }
+    let wide_uri = to_wide_null(trimmed);
+    let wide_open = to_wide_null("open");
+    let ret = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(wide_open.as_ptr()),
+            PCWSTR(wide_uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (ret.0 as isize) <= 32 {
+        let msg = format!("打开系统设置失败（错误码 {}）。", ret.0 as isize);
+        logger::error("scanner", &format!("{msg} uri={trimmed}"));
+        return Err(msg);
+    }
+    logger::info("scanner", &format!("opened ms-settings: {trimmed}"));
+    Ok(())
+}
+
 pub fn open_path_in_explorer(dir: &Path) -> Result<(), String> {
     let wide_path = to_wide_null(&dir.to_string_lossy());
     let wide_open = to_wide_null("open");
@@ -768,4 +922,83 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
         let _ = CloseClipboard();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_square(pad: usize, rgba: [u8; 4], hollow: bool) -> (Vec<u8>, usize) {
+        let size = 32 + pad * 2;
+        let mut buf = vec![0u8; size * size * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                if hollow && (5..27).contains(&x) && (5..27).contains(&y) {
+                    continue;
+                }
+                let idx = ((y + pad) * size + (x + pad)) * 4;
+                buf[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+        (buf, size)
+    }
+
+    fn visible_span(buf: &[u8], size: usize) -> usize {
+        let mut min_x = size;
+        let mut max_x = 0usize;
+        for y in 0..size {
+            for x in 0..size {
+                if buf[(y * size + x) * 4 + 3] > 64 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x + 1);
+                }
+            }
+        }
+        max_x.saturating_sub(min_x)
+    }
+
+    #[test]
+    fn normalize_icon_balances_padding_and_density() {
+        let (solid, sw) = make_square(0, [20, 120, 220, 255], false);
+        let (padded, pw) = make_square(12, [20, 120, 220, 255], false);
+        let (hollow, hw) = make_square(8, [20, 120, 220, 255], true);
+
+        let (solid_out, s_w, _, s_mono) = normalize_icon_rgba(&solid, sw, sw);
+        let (padded_out, p_w, _, p_mono) = normalize_icon_rgba(&padded, pw, pw);
+        let (hollow_out, h_w, _, _) = normalize_icon_rgba(&hollow, hw, hw);
+
+        assert_eq!(s_w as usize, ICON_NORMALIZE_SIZE);
+        assert_eq!(p_w as usize, ICON_NORMALIZE_SIZE);
+        assert_eq!(h_w as usize, ICON_NORMALIZE_SIZE);
+        assert!(!s_mono && !p_mono);
+
+        let solid_span = visible_span(&solid_out, ICON_NORMALIZE_SIZE);
+        let padded_span = visible_span(&padded_out, ICON_NORMALIZE_SIZE);
+        let hollow_span = visible_span(&hollow_out, ICON_NORMALIZE_SIZE);
+        assert!(solid_span.abs_diff(padded_span) <= 1);
+        assert!(hollow_span > solid_span);
+    }
+
+    #[test]
+    fn normalize_icon_detects_white_monochrome_glyphs() {
+        let (white, ww) = make_square(6, [252, 252, 250, 255], true);
+        let (color, cw) = make_square(6, [56, 189, 248, 255], true);
+        let (_, _, _, white_mono) = normalize_icon_rgba(&white, ww, ww);
+        let (_, _, _, color_mono) = normalize_icon_rgba(&color, cw, cw);
+        assert!(white_mono);
+        assert!(!color_mono);
+    }
+
+    #[test]
+    fn validates_ms_settings_uri_whitelist() {
+        assert!(is_valid_ms_settings_uri("ms-settings:bluetooth"));
+        assert!(is_valid_ms_settings_uri("ms-settings:display"));
+        assert!(is_valid_ms_settings_uri("ms-settings:network-wifi"));
+        assert!(is_valid_ms_settings_uri("ms-settings:powersleep"));
+        assert!(!is_valid_ms_settings_uri("ms-settings:"));
+        assert!(!is_valid_ms_settings_uri("https://example.com"));
+        assert!(!is_valid_ms_settings_uri("ms-settings:display;calc"));
+        assert!(!is_valid_ms_settings_uri("ms-settings:display \"arg\""));
+        assert!(!is_valid_ms_settings_uri("ms-settings:display extra"));
+    }
 }

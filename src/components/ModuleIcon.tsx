@@ -4,6 +4,7 @@ import "./ModuleIcon.css";
 export interface ModuleIconProps {
   iconKey?: string;
   dataUrl?: string | null;
+  iconIsMonochrome?: boolean;
   fallbackText?: string;
   badgeColor?: string;
   size?: "sm" | "md" | "lg";
@@ -31,6 +32,11 @@ const MODULE_ACCENTS: Record<string, string> = {
   "mod-run": "#fb923c",
   "cmd-run": "#fb923c",
   "mod-system-actions": "#f59e0b",
+  "mod-windows-settings": "#60a5fa",
+  "mod-bluetooth": "#38bdf8",
+  "mod-recent-files": "#34d399",
+  "cmd-bluetooth": "#38bdf8",
+  "cmd-headset": "#38bdf8",
   "mod-private-vault": "#38bdf8",
   "mod-clash-rules": "#60a5fa",
   "mod-script-commands": "#2dd4bf",
@@ -60,6 +66,11 @@ const MODULE_ACCENTS_LIGHT: Record<string, string> = {
   "mod-run": "#ea580c",
   "cmd-run": "#ea580c",
   "mod-system-actions": "#d97706",
+  "mod-windows-settings": "#2563eb",
+  "mod-bluetooth": "#0284c7",
+  "mod-recent-files": "#059669",
+  "cmd-bluetooth": "#0284c7",
+  "cmd-headset": "#0284c7",
   "mod-private-vault": "#0284c7",
   "mod-clash-rules": "#2563eb",
   "mod-script-commands": "#0d9488",
@@ -185,6 +196,51 @@ function renderIconSvg(key: string): React.ReactNode | null {
           <circle cx="12" cy="12.5" r="7.5" fill="currentColor" fillOpacity="0.12" />
           <path d="M12 3v8" />
           <path d="M17.3 6.7a7.5 7.5 0 1 1-10.6 0" />
+        </>
+      );
+    case "mod-windows-settings":
+      return (
+        <>
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <circle cx="9" cy="7" r="2" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="9" cy="7" r="2" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <circle cx="15" cy="12" r="2" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="15" cy="12" r="2" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+          <circle cx="11" cy="17" r="2" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="11" cy="17" r="2" />
+        </>
+      );
+    case "mod-bluetooth":
+    case "cmd-bluetooth":
+      return (
+        <>
+          <path
+            d="M7 7l10 10-5 4.5V2.5L17 7 7 17"
+            fill="currentColor"
+            fillOpacity="0.1"
+          />
+          <path d="M7 7l10 10-5 4.5V2.5L17 7 7 17" />
+        </>
+      );
+    case "cmd-headset":
+      return (
+        <>
+          <path d="M4 13a8 8 0 0 1 16 0" />
+          <rect x="3" y="13" width="4" height="7" rx="1.8" fill="currentColor" fillOpacity="0.2" />
+          <rect x="3" y="13" width="4" height="7" rx="1.8" />
+          <rect x="17" y="13" width="4" height="7" rx="1.8" fill="currentColor" fillOpacity="0.2" />
+          <rect x="17" y="13" width="4" height="7" rx="1.8" />
+        </>
+      );
+    case "mod-recent-files":
+      return (
+        <>
+          <path d="M6 3h8l4 4v11.5A2.5 2.5 0 0 1 15.5 21H6A2 2 0 0 1 4 19V5a2 2 0 0 1 2-2z" fill="currentColor" fillOpacity="0.12" />
+          <path d="M6 3h8l4 4v11.5A2.5 2.5 0 0 1 15.5 21H6A2 2 0 0 1 4 19V5a2 2 0 0 1 2-2z" />
+          <path d="M13 3v5h5" />
+          <path d="M11 11.5v3.2l2.2 1.3" />
         </>
       );
     case "mod-private-vault":
@@ -449,6 +505,7 @@ function renderIconSvg(key: string): React.ReactNode | null {
 export const ModuleIcon: React.FC<ModuleIconProps> = ({
   iconKey,
   dataUrl,
+  iconIsMonochrome = false,
   fallbackText,
   badgeColor,
   size = "md",
@@ -491,6 +548,7 @@ export const ModuleIcon: React.FC<ModuleIconProps> = ({
         src={dataUrl}
         alt=""
         draggable={false}
+        data-monochrome={iconIsMonochrome ? "true" : undefined}
         className={`${s.img} object-contain select-none`}
       />,
       "image"

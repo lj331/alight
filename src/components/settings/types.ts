@@ -5,6 +5,7 @@ import type {
   FxRatesPayload,
   ScriptCommandEntry,
 } from "../../core/types";
+import type { BluetoothDeviceEntry } from "../../modules/bluetooth";
 import type { IndexedApp } from "../../types/command";
 
 export type CorePageId =
@@ -38,6 +39,7 @@ export interface SharedPageProps {
   bridgesStatus: BridgesStatus | null;
   scripts: ScriptCommandEntry[];
   apps: IndexedApp[];
+  bluetoothDevices: BluetoothDeviceEntry[];
   fxRates: FxRatesPayload | null;
   recordingTarget: string | null;
   onStartRecord: (targetId: string) => void;
@@ -54,4 +56,5 @@ export interface SharedPageProps {
   ) => Promise<boolean>;
   onDeleteDynamicCommand: (commandId: string) => Promise<boolean>;
   onRefreshFx: () => Promise<void>;
+  onRefreshBluetooth: () => Promise<BluetoothDeviceEntry[]>;
 }

@@ -40,6 +40,14 @@ import type {
 } from "../../core/types";
 import type { AppEntry, IndexedApp } from "../../types/command";
 import { formatAcceleratorDisplay } from "../../core/keyboard";
+import {
+  btDeviceCommandId,
+  type BluetoothDeviceEntry,
+} from "../../modules/bluetooth";
+import {
+  WINDOWS_SETTING_PAGES,
+  winsetCommandId,
+} from "../../modules/windows-settings/pages";
 import { ALL_MODULES } from "../../modules";
 import { ModuleIcon } from "../ModuleIcon";
 import { OverlayScrollbar } from "../OverlayScrollbar";
@@ -153,6 +161,7 @@ export const SettingsApp: React.FC = () => {
   const [bridgesStatus, setBridgesStatus] = useState<BridgesStatus | null>(null);
   const [scripts, setScripts] = useState<ScriptCommandEntry[]>([]);
   const [apps, setApps] = useState<IndexedApp[]>([]);
+  const [bluetoothDevices, setBluetoothDevices] = useState<BluetoothDeviceEntry[]>([]);
   const [fxRates, setFxRates] = useState<FxRatesPayload | null>(null);
   const [ready, setReady] = useState(false);
 
@@ -172,6 +181,7 @@ export const SettingsApp: React.FC = () => {
   settingsRef.current = settings;
   const shownOnceRef = useRef(false);
   const appsLoadedRef = useRef(false);
+  const btLoadedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const saveHintTimerRef = useRef<number | null>(null);
   const saveHintDebounceRef = useRef<number | null>(null);
@@ -264,6 +274,7 @@ export const SettingsApp: React.FC = () => {
   const handleCloseWindow = useCallback(async () => {
     flushActiveInputBlur();
     await Promise.resolve();
+    void invoke("set_appearance_live_preview", { enabled: false }).catch(() => {});
     pauseGlobalHotkeys(false).catch(() => {});
     void invoke("close_settings_window").catch(() => {});
   }, [flushActiveInputBlur]);
@@ -277,6 +288,24 @@ export const SettingsApp: React.FC = () => {
       return null;
     }
   }, []);
+
+  const refreshBluetoothDevices = useCallback(
+    async (force = true): Promise<BluetoothDeviceEntry[]> => {
+      try {
+        const list = await invoke<BluetoothDeviceEntry[]>(
+          "list_bluetooth_devices",
+          { refresh: force }
+        );
+        const safeList = Array.isArray(list) ? list : [];
+        setBluetoothDevices(safeList);
+        btLoadedRef.current = true;
+        return safeList;
+      } catch {
+        return [];
+      }
+    },
+    []
+  );
 
   const rescanScripts = useCallback(async (): Promise<ScriptCommandEntry[]> => {
     try {
@@ -448,6 +477,17 @@ export const SettingsApp: React.FC = () => {
       cancelled = true;
     };
   }, [activePage]);
+
+  // Lazy-load paired Bluetooth devices only when visiting Bluetooth or Hotkeys pages
+  useEffect(() => {
+    if (
+      (activePage !== "mod-bluetooth" && activePage !== "core:hotkeys") ||
+      btLoadedRef.current
+    ) {
+      return;
+    }
+    void refreshBluetoothDevices(true);
+  }, [activePage, refreshBluetoothDevices]);
 
   // Mutation handlers
   const handleUpdateGeneral = useCallback(
@@ -817,6 +857,30 @@ export const SettingsApp: React.FC = () => {
           return true;
         }
       }
+    } else if (mod.manifest.id === "mod-system-actions") {
+      for (const page of WINDOWS_SETTING_PAGES) {
+        const alias = settings.commands[winsetCommandId(page.id)]?.alias ?? "";
+        if (
+          page.title.toLowerCase().includes(normalizedSidebarQuery) ||
+          page.keywords.some((kw) =>
+            kw.toLowerCase().includes(normalizedSidebarQuery)
+          ) ||
+          (alias && alias.toLowerCase().includes(normalizedSidebarQuery))
+        ) {
+          return true;
+        }
+      }
+    } else if (mod.manifest.id === "mod-bluetooth") {
+      for (const dev of bluetoothDevices) {
+        const alias =
+          settings.commands[btDeviceCommandId(dev.address)]?.alias ?? "";
+        if (
+          dev.name.toLowerCase().includes(normalizedSidebarQuery) ||
+          (alias && alias.toLowerCase().includes(normalizedSidebarQuery))
+        ) {
+          return true;
+        }
+      }
     } else if (mod.manifest.id === "mod-run") {
       for (const preset of getConfiguredPresets(modConfig)) {
         if (
@@ -870,6 +934,7 @@ export const SettingsApp: React.FC = () => {
     bridgesStatus,
     scripts,
     apps,
+    bluetoothDevices,
     fxRates,
     recordingTarget,
     onStartRecord: (id: string) => setRecordingTarget(id),
@@ -880,6 +945,7 @@ export const SettingsApp: React.FC = () => {
     onUpsertDynamicCommand: handleUpsertDynamicCommand,
     onDeleteDynamicCommand: handleDeleteDynamicCommand,
     onRefreshFx: handleRefreshFx,
+    onRefreshBluetooth: () => refreshBluetoothDevices(true),
   };
 
   const handleFinishOnboarding = useCallback(

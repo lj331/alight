@@ -1,10 +1,12 @@
 mod backup;
+mod bluetooth;
 mod bridges;
 mod clash;
 mod fx;
 mod hotkey;
 mod hud;
 mod logger;
+mod recent_files;
 mod scanner;
 mod settings;
 mod stats;
@@ -13,6 +15,7 @@ mod updater;
 mod usage;
 mod util;
 mod vault;
+mod wechat;
 mod window;
 
 use backup::{
@@ -28,8 +31,10 @@ use clash::{
     ClashInitOverrideResult, ClashMutationResult, ClashOverrideOptions, ClashReloadResult,
     ClashRuntimeStatus, ClashStatePayload, ClashToggleResult,
 };
+use bluetooth::{BluetoothDeviceEntry, BluetoothState, BluetoothToggleResult};
 use fx::{FxRatesPayload, FxState};
 use hotkey::HotkeyManager;
+use recent_files::{RecentFileEntry, RecentFilesState};
 use scanner::AppEntry;
 use serde_json::{json, Value};
 use settings::{
@@ -270,7 +275,8 @@ fn update_core_appearance(
         "solid" => "solid".to_string(),
         _ => "acrylic".to_string(),
     };
-    let opacity = appearance.glass_opacity.clamp(0.20, 0.65);
+    let preset = settings::normalize_glass_preset(&appearance.glass_preset).to_string();
+    let opacity = appearance.glass_opacity.clamp(0.18, 0.68);
 
     next.core.appearance = CoreAppearanceSettings {
         theme_mode: theme_mode.clone(),
@@ -282,6 +288,11 @@ fn update_core_appearance(
             appearance.accent_color.trim().to_string()
         },
         show_memory_in_footer: appearance.show_memory_in_footer,
+        glass_preset: preset,
+        specular_rim: appearance.specular_rim,
+        keyboard_fx: appearance.keyboard_fx,
+        contrast_guard: appearance.contrast_guard,
+        optical_icon_balance: appearance.optical_icon_balance,
     };
 
     window::apply_theme_to_all_windows(&app, &mat, opacity, &theme_mode);
@@ -938,14 +949,125 @@ async fn rescan_apps(
 }
 
 #[tauri::command]
-async fn launch_app(app: AppHandle, path: String) -> Result<(), String> {
+async fn launch_app(app: AppHandle, path: String, force_new: Option<bool>) -> Result<(), String> {
+    let force = force_new.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
+        if !force {
+            let resolved = if path.to_ascii_lowercase().ends_with(".lnk") {
+                scanner::resolve_lnk_target(std::path::Path::new(&path))
+                    .map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            if wechat::try_recall_wechat_window(&path, resolved.as_deref()) {
+                logger::info("wechat", &format!("recalled existing WeChat window for {path}"));
+                usage::record_app_launch(&app, &path);
+                return Ok(());
+            }
+        }
         scanner::launch_lnk_path(&path)?;
         usage::record_app_launch(&app, &path);
         Ok(())
     })
     .await
     .map_err(|e| format!("启动应用任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn open_ms_settings(uri: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || scanner::open_ms_settings(&uri))
+        .await
+        .map_err(|e| format!("打开系统设置任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn list_bluetooth_devices(
+    app: AppHandle,
+    refresh: Option<bool>,
+) -> Result<Vec<BluetoothDeviceEntry>, String> {
+    let force = refresh.unwrap_or(false);
+    if !force {
+        if let Some(state) = app.try_state::<BluetoothState>() {
+            if let Ok(guard) = state.0.read() {
+                if !guard.is_empty() {
+                    return Ok(guard.clone());
+                }
+            }
+        }
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let list = bluetooth::list_paired_devices();
+        if let Some(state) = handle.try_state::<BluetoothState>() {
+            if let Ok(mut guard) = state.0.write() {
+                *guard = list.clone();
+            }
+        }
+        list
+    })
+    .await
+    .map_err(|e| format!("查询蓝牙设备任务异常：{e}"))
+}
+
+#[tauri::command]
+async fn toggle_bluetooth_device(
+    app: AppHandle,
+    address_u64: u64,
+    name: String,
+    connect: bool,
+) -> Result<BluetoothToggleResult, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = bluetooth::toggle_device_connection(address_u64, &name, connect)?;
+        if !res.opened_settings_fallback && res.ok {
+            let masked = address_u64 & 0x0000_FFFF_FFFF_FFFF;
+            if let Some(state) = handle.try_state::<BluetoothState>() {
+                if let Ok(mut guard) = state.0.write() {
+                    if let Some(entry) = guard.iter_mut().find(|d| d.address_u64 == masked) {
+                        entry.connected = res.connected;
+                    }
+                    bluetooth::sort_devices(&mut guard);
+                }
+            }
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("切换蓝牙设备任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn list_recent_files(
+    app: AppHandle,
+    refresh: Option<bool>,
+) -> Result<Vec<RecentFileEntry>, String> {
+    let force = refresh.unwrap_or(false);
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = handle.try_state::<RecentFilesState>() else {
+            return recent_files::scan_recent_files();
+        };
+        recent_files::get_cached_or_scan(&state, force)
+    })
+    .await
+    .map_err(|e| format!("读取最近文件任务异常：{e}"))
+}
+
+#[tauri::command]
+async fn launch_recent_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || scanner::launch_lnk_path(&path))
+        .await
+        .map_err(|e| format!("打开最近文件任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn reveal_recent_file(app: AppHandle, path: String) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        bridges::open_in_arke_or_explorer(&handle, path, true)
+    })
+    .await
+    .map_err(|e| format!("打开文件目录任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1420,6 +1542,11 @@ fn show_hud(app: AppHandle, message: String, kind: Option<String>) {
 }
 
 #[tauri::command]
+async fn set_appearance_live_preview(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    window::set_appearance_live_preview(&app, enabled)
+}
+
+#[tauri::command]
 fn set_blur_suppress(app: AppHandle, suppressed: bool) {
     window::set_frontend_blur_suppress(&app, suppressed);
 }
@@ -1639,6 +1766,8 @@ pub fn run() {
         .manage(AppsState {
             apps: RwLock::new(Vec::new()),
         })
+        .manage(BluetoothState::default())
+        .manage(RecentFilesState::default())
         .manage(ShellStreamState::default())
         .manage(Tools3000SearchState::default())
         .manage(UpdaterState::default())
@@ -1721,6 +1850,8 @@ pub fn run() {
                 settings_programmatic_move_until: Mutex::new(None),
                 blur_suppress_count: std::sync::atomic::AtomicU32::new(0),
                 frontend_blur_suppress: AtomicBool::new(false),
+                appearance_preview_active: AtomicBool::new(false),
+                preview_dock_side: std::sync::atomic::AtomicI8::new(1),
             });
 
             let applied_material = window::configure_main_window(
@@ -1752,6 +1883,17 @@ pub fn run() {
 
             // One-time background Start Menu .lnk scan
             spawn_apps_rescan(&handle, initial_custom_dirs, false);
+
+            // One-time cached Bluetooth device snapshot (no radio scan, no polling)
+            let bt_handle = handle.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let list = bluetooth::list_paired_devices();
+                if let Some(state) = bt_handle.try_state::<BluetoothState>() {
+                    if let Ok(mut guard) = state.0.write() {
+                        *guard = list;
+                    }
+                }
+            });
 
             // Auto-open single-screen welcome onboarding for brand-new installations
             if !initial_onboarding_completed {
@@ -1815,6 +1957,12 @@ pub fn run() {
             get_apps,
             rescan_apps,
             launch_app,
+            open_ms_settings,
+            list_bluetooth_devices,
+            toggle_bluetooth_device,
+            list_recent_files,
+            launch_recent_file,
+            reveal_recent_file,
             get_app_usage,
             get_pinned_items,
             toggle_pin_item,
@@ -1835,6 +1983,7 @@ pub fn run() {
             trim_memory_now,
             main_window_ready,
             show_hud,
+            set_appearance_live_preview,
             set_blur_suppress,
             focus_main_window,
             mark_main_typed,

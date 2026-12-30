@@ -324,14 +324,14 @@ describe("quick-tools evaluator", () => {
 });
 
 describe("ModuleRegistry & command status", () => {
-  it("registers all 14 modules and 41 commands", () => {
+  it("registers all 16 modules and 44 commands", () => {
     const registry = new ModuleRegistry();
     registry.registerAll(ALL_MODULES);
-    expect(registry.getModules()).toHaveLength(14);
+    expect(registry.getModules()).toHaveLength(16);
     const totalCmds = registry
       .getModules()
       .reduce((acc, m) => acc + m.manifest.commands.length, 0);
-    expect(totalCmds).toBe(41);
+    expect(totalCmds).toBe(44);
   });
 
   it("pauses child commands when parent module is disabled", () => {
@@ -1221,11 +1221,11 @@ describe("clash-rules helpers & quick routing", () => {
 });
 
 describe("versioning & changelog", () => {
-  it("updates APP_VERSION to 0.2.2 with categorized plain-Chinese changelog entries", () => {
-    expect(APP_VERSION).toBe("0.2.2");
+  it("updates APP_VERSION to 0.2.3 with categorized plain-Chinese changelog entries", () => {
+    expect(APP_VERSION).toBe("0.2.3");
     expect(PROJECT_GITHUB_URL).toBe("https://github.com/lj331/alight");
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(8);
-    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.2");
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(9);
+    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.3");
 
     const forbiddenJargon =
       /\b(Tauri|Cloak|BOM|WMI|UAC|IPC|settings\.json|vault\.json)\b|版本规则|双层仓库|二次构建/i;

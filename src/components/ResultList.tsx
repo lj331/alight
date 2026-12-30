@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { HighlightRange } from "../types/command";
 import type { ResultRowModel } from "../core/types";
 import { formatAcceleratorDisplay } from "../core/keyboard";
+import { usePointerMoveIntent } from "../core/usePointerMoveIntent";
 import { ModuleIcon } from "./ModuleIcon";
 
 export interface FlattenedRowEntry {
@@ -26,15 +27,34 @@ export function flattenVisibleRows(
   return flat;
 }
 
+function getOffsetTopInList(el: HTMLElement, listEl: HTMLElement): number {
+  let y = 0;
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== listEl) {
+    y += cur.offsetTop;
+    const parent = cur.offsetParent as HTMLElement | null;
+    if (!parent) break;
+    cur = parent;
+  }
+  return y;
+}
+
 interface ResultListProps {
   items: ResultRowModel[];
   activeIndex: number;
   shouldScrollActive: boolean;
+  isKeyboardNav?: boolean;
+  hasQuickGridAbove?: boolean;
+  shownTick?: number;
   hasAppsLoaded: boolean;
   query: string;
   isAsyncLoading?: boolean;
   hideEmptyState?: boolean;
   expandedGroupIds?: Set<string>;
+  keyboardFx?: boolean;
+  confirmPulseTick?: number;
+  boundaryBump?: "up" | "down" | null;
+  onFocusYChange?: (yPx: number | null, accent?: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onHoverIndex: (index: number) => void;
   onExecuteItem?: (item: ResultRowModel) => void;
@@ -66,26 +86,142 @@ export const ResultList: React.FC<ResultListProps> = ({
   items,
   activeIndex,
   shouldScrollActive,
+  isKeyboardNav = true,
+  hasQuickGridAbove = false,
+  shownTick = 0,
   hasAppsLoaded,
   query,
   isAsyncLoading = false,
   hideEmptyState = false,
   expandedGroupIds,
+  keyboardFx = true,
+  confirmPulseTick = 0,
+  boundaryBump = null,
+  onFocusYChange,
   onToggleGroup,
   onHoverIndex,
   onExecuteItem,
 }) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const scrollRafRef = useRef<number | null>(null);
   const expanded = expandedGroupIds ?? new Set<string>();
+  const pointerResetKey = `${shownTick}|${query}|${items.length}|${isKeyboardNav ? activeIndex : "m"}`;
+  const checkPointerMoved = usePointerMoveIntent(pointerResetKey);
+
+  const syncFocusAura = (rowEl: HTMLElement | null) => {
+    if (!onFocusYChange) return;
+    if (!rowEl || !listRef.current) {
+      onFocusYChange(null);
+      return;
+    }
+    const launcherEl = listRef.current.closest(".launcher");
+    if (!launcherEl) return;
+    const lRect = launcherEl.getBoundingClientRect();
+    const rRect = rowEl.getBoundingClientRect();
+    const centerY = rRect.top - lRect.top + rRect.height * 0.5;
+    if (Number.isFinite(centerY)) {
+      onFocusYChange(centerY, rowEl.dataset.accent || undefined);
+    }
+  };
+
+  useLayoutEffect(() => {
+    const listEl = listRef.current;
+    const pillEl = pillRef.current;
+    let flatCount = 0;
+    for (const item of items) {
+      flatCount += 1;
+      if (item.children && item.children.length > 0 && expanded.has(item.id)) {
+        flatCount += item.children.length;
+      }
+    }
+    rowRefs.current.length = flatCount;
+
+    if (!listEl || !pillEl || !keyboardFx || activeIndex < 0) {
+      if (pillEl) {
+        pillEl.classList.remove(
+          "is-ready",
+          "is-in-group-parent",
+          "is-in-group-child",
+          "is-in-group-last"
+        );
+      }
+      if (!hasQuickGridAbove) {
+        onFocusYChange?.(null);
+      }
+      return;
+    }
+    const rowEl = rowRefs.current[activeIndex];
+    if (!rowEl) {
+      pillEl.classList.remove("is-ready");
+      if (!hasQuickGridAbove) {
+        onFocusYChange?.(null);
+      }
+      return;
+    }
+    // Scroll active row into view before measuring bounding rect for outer aura
+    if (shouldScrollActive) {
+      const viewport = listEl.closest(".scroll-viewport") as HTMLElement | null;
+      if (viewport && activeIndex === 0 && !hasQuickGridAbove) {
+        // Preserve .launcher-body top padding (12px) when wrapping back to the first item
+        viewport.scrollTop = 0;
+      } else {
+        rowEl.scrollIntoView({ block: "nearest" });
+      }
+    }
+    const y = getOffsetTopInList(rowEl, listEl);
+    const h = rowEl.offsetHeight || 54;
+    pillEl.style.setProperty("--pill-y", `${y}px`);
+    pillEl.style.height = `${h}px`;
+
+    const isChild = rowEl.classList.contains("is-child");
+    const groupEl = rowEl.closest(".result-group.is-expanded");
+    const isGroupParent = Boolean(groupEl && !isChild);
+    const isGroupLast = Boolean(
+      groupEl && isChild && !rowEl.nextElementSibling
+    );
+
+    pillEl.classList.toggle("is-in-group-parent", isGroupParent);
+    pillEl.classList.toggle("is-in-group-child", isChild);
+    pillEl.classList.toggle("is-in-group-last", isGroupLast);
+    pillEl.classList.add("is-ready");
+
+    syncFocusAura(rowEl);
+  }, [activeIndex, items, expandedGroupIds, keyboardFx, shouldScrollActive, hasQuickGridAbove, onFocusYChange]);
 
   useEffect(() => {
-    // Only auto-scroll on keyboard navigation — never clip rows during mouse hover
-    if (!shouldScrollActive || activeIndex < 0) return;
-    const activeEl = rowRefs.current[activeIndex];
-    if (activeEl) {
-      activeEl.scrollIntoView({ block: "nearest" });
+    if (!keyboardFx || !onFocusYChange) return;
+    const viewport = listRef.current?.closest(".scroll-viewport");
+    if (!viewport) return;
+    const onScroll = () => {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (activeIndex < 0) {
+          if (!hasQuickGridAbove) {
+            onFocusYChange(null);
+          }
+          return;
+        }
+        syncFocusAura(rowRefs.current[activeIndex] ?? null);
+      });
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      viewport.removeEventListener("scroll", onScroll);
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [activeIndex, hasQuickGridAbove, keyboardFx, onFocusYChange]);
+
+  useEffect(() => {
+    if (!keyboardFx || (items.length === 0 && !hasQuickGridAbove)) {
+      onFocusYChange?.(null);
     }
-  }, [activeIndex, items, expandedGroupIds, shouldScrollActive]);
+  }, [items.length, hasQuickGridAbove, keyboardFx, onFocusYChange]);
 
   if (items.length === 0) {
     if (hideEmptyState || isAsyncLoading) return null;
@@ -116,6 +252,11 @@ export const ResultList: React.FC<ResultListProps> = ({
     const primaryHintVerb = isTabComplete
       ? "补全"
       : item.primaryActionLabel || "执行";
+    const secondaryModKey: "ctrl" | "shift" | "" = item.secondaryActionLabel
+      ? "ctrl"
+      : item.shiftActionLabel
+      ? "shift"
+      : "";
     const secondaryHintKey = item.secondaryActionLabel
       ? "Ctrl+Enter"
       : item.shiftActionLabel
@@ -130,6 +271,7 @@ export const ResultList: React.FC<ResultListProps> = ({
         ref={(el) => {
           rowRefs.current[flatIdx] = el;
         }}
+        data-accent={item.badgeColor || undefined}
         className={`result-row ${isActive ? "is-active" : ""} ${
           isChild ? "is-child" : ""
         }`}
@@ -139,7 +281,12 @@ export const ResultList: React.FC<ResultListProps> = ({
         onMouseDown={(e) => {
           e.preventDefault();
         }}
-        onMouseEnter={() => onHoverIndex(flatIdx)}
+        onMouseMove={(e) => {
+          if (!checkPointerMoved(e)) return;
+          if (flatIdx !== activeIndex) {
+            onHoverIndex(flatIdx);
+          }
+        }}
         onClick={() => {
           if (onExecuteItem) {
             onExecuteItem(item);
@@ -152,6 +299,7 @@ export const ResultList: React.FC<ResultListProps> = ({
           <ModuleIcon
             iconKey={item.icon}
             dataUrl={item.iconDataUrl}
+            iconIsMonochrome={item.iconIsMonochrome}
             fallbackText={fallbackBadge}
             badgeColor={item.badgeColor}
             size={isChild ? "sm" : "md"}
@@ -176,11 +324,11 @@ export const ResultList: React.FC<ResultListProps> = ({
           {isActive ? (
             secondaryHintKey ? (
               <div className="shortcut-hint-stack" aria-hidden="true">
-                <div className="shortcut-hint-line">
+                <div className="shortcut-hint-line" data-mod="primary">
                   <span className="shortcut-hint-key">{primaryHintKey}</span>{" "}
                   {primaryHintVerb}
                 </div>
-                <div className="shortcut-hint-line">
+                <div className="shortcut-hint-line" data-mod={secondaryModKey}>
                   <span className="shortcut-hint-key">{secondaryHintKey}</span>{" "}
                   {secondaryHintVerb}
                 </div>
@@ -190,7 +338,9 @@ export const ResultList: React.FC<ResultListProps> = ({
                 {formatAcceleratorDisplay(item.hotkey)}
               </span>
             ) : (
-              <span className="row-enter-hint">{primaryHintKey}</span>
+              <span className="row-enter-hint" data-mod="primary">
+                {primaryHintKey}
+              </span>
             )
           ) : (
             item.hotkey && (
@@ -233,8 +383,30 @@ export const ResultList: React.FC<ResultListProps> = ({
     );
   };
 
+  const confirmClass =
+    keyboardFx && confirmPulseTick > 0
+      ? confirmPulseTick % 2 === 1
+        ? "is-confirming-a"
+        : "is-confirming-b"
+      : "";
+  const pillClasses = [
+    "result-focus-pill",
+    confirmClass,
+    boundaryBump === "up" ? "is-bump-up" : "",
+    boundaryBump === "down" ? "is-bump-down" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className="result-list" role="listbox">
+    <div
+      ref={listRef}
+      className={`result-list ${keyboardFx ? "has-kbd-fx" : ""} ${
+        isKeyboardNav ? "is-kbd-nav" : ""
+      }`}
+      role="listbox"
+    >
+      <div ref={pillRef} className={pillClasses} aria-hidden="true" />
       {items.map((item) => {
         const hasChildren = Boolean(item.children && item.children.length > 0);
         const isExpanded = hasChildren && expanded.has(item.id);

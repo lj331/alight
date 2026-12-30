@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::mem::size_of;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
@@ -51,9 +51,10 @@ use windows::Win32::UI::TextServices::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, SendMessageTimeoutW,
-    SetForegroundWindow, SetWindowLongW, SetWindowPos, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE,
-    HWND_BOTTOM, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, GA_ROOT, GUITHREADINFO,
+    GWL_EXSTYLE, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WA_INACTIVE,
+    WM_ACTIVATE, WM_NCDESTROY, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub struct WindowState {
     pub settings_programmatic_move_until: Mutex<Option<Instant>>,
     pub blur_suppress_count: AtomicU32,
     pub frontend_blur_suppress: AtomicBool,
+    pub appearance_preview_active: AtomicBool,
+    pub preview_dock_side: AtomicI8,
 }
 
 const MAIN_WIN_LOGICAL_W: f64 = 680.0;
@@ -284,6 +287,9 @@ fn record_window_position(
         }
     } else {
         if !state.visible.load(Ordering::SeqCst) {
+            return;
+        }
+        if state.appearance_preview_active.load(Ordering::SeqCst) {
             return;
         }
         if is_in_programmatic_move(&state.main_programmatic_move_until) {
@@ -750,12 +756,14 @@ fn apply_material_on_window(
             // Primary: low-alpha SWCA Acrylic (never extend frame on primary path)
             reset_extended_frame_if_needed(app, hwnd);
             let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+            let t = ((glass_opacity.clamp(0.18, 0.68) - 0.18) / 0.50).clamp(0.0, 1.0);
             let tint = if is_dark {
-                let alpha = ((glass_opacity.clamp(0.20, 0.65) * 200.0).clamp(40.0, 165.0)) as u8;
+                // 0.20 (crystal) -> ~28 alpha (ultra-sheer); 0.56 (frosted) -> ~134 alpha (dense matte)
+                let alpha = (22.0 + t * 148.0).round().clamp(22.0, 170.0) as u8;
                 (8, 12, 22, alpha)
             } else {
-                let light_alpha = (115.0 + (glass_opacity.clamp(0.20, 0.65) - 0.20) * 200.0)
-                    .clamp(115.0, 210.0) as u8;
+                // 0.20 (crystal) -> ~78 alpha (airy); 0.56 (frosted) -> ~178 alpha (milky matte)
+                let light_alpha = (72.0 + t * 140.0).round().clamp(72.0, 212.0) as u8;
                 (246, 248, 252, light_alpha)
             };
             if apply_swca_acrylic(hwnd, tint) {
@@ -1798,7 +1806,21 @@ pub fn attach_main_window_handlers(app: &AppHandle, main_win: &WebviewWindow) {
             }
         }
         WindowEvent::Moved(pos) => {
-            record_window_position(&win_handle, &moved_win, *pos, false);
+            let is_preview = win_handle
+                .try_state::<WindowState>()
+                .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if is_preview {
+                let is_prog = win_handle
+                    .try_state::<WindowState>()
+                    .map(|s| is_in_programmatic_move(&s.main_programmatic_move_until))
+                    .unwrap_or(false);
+                if !is_prog {
+                    sync_preview_window_position(&win_handle, false);
+                }
+            } else {
+                record_window_position(&win_handle, &moved_win, *pos, false);
+            }
         }
         WindowEvent::ThemeChanged(_) => {
             handle_system_theme_changed(&win_handle);
@@ -2173,7 +2195,15 @@ pub fn on_main_window_ready(app: &AppHandle) {
 
     if should_show {
         if let Some(win) = app.get_webview_window("main") {
-            show_main_window_existing_with_events(app, &win, prefill, command_id);
+            let is_preview = app
+                .try_state::<WindowState>()
+                .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if is_preview {
+                show_main_window_for_preview(app, &win);
+            } else {
+                show_main_window_existing_with_events(app, &win, prefill, command_id);
+            }
             return;
         }
     }
@@ -2247,6 +2277,14 @@ pub fn dispatch_main_action(
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    let was_preview = app
+        .try_state::<WindowState>()
+        .map(|s| s.appearance_preview_active.swap(false, Ordering::SeqCst))
+        .unwrap_or(false);
+    if was_preview {
+        detach_preview_owner(app, true);
+        let _ = app.emit("launcher://preview-mode", json!({ "active": false }));
+    }
     hide_tray_menu(app);
     if let Some(window) = app.get_webview_window("main") {
         show_main_window_existing(app, &window);
@@ -2255,24 +2293,428 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-pub fn hide_main_window(app: &AppHandle) {
+/// Computes the docked position for the live appearance preview launcher next to the Settings window.
+/// Side encoding: `1` = right (default), `-1` = left, `2` = below, `-2` = above.
+#[allow(clippy::too_many_arguments)]
+fn compute_docked_preview_position(
+    sx: i32,
+    sy: i32,
+    sw: i32,
+    sh: i32,
+    mw: i32,
+    mh: i32,
+    wx: i32,
+    wy: i32,
+    ww: i32,
+    wh: i32,
+    gap: i32,
+    margin: i32,
+    prev_side: i8,
+) -> (i32, i32, i8) {
+    let right_fits = sx + sw + gap + mw <= wx + ww - margin;
+    let left_fits = sx - gap - mw >= wx + margin;
+    let below_fits = sy + sh + gap + mh <= wy + wh - margin;
+    let above_fits = sy - gap - mh >= wy + margin;
+
+    let centered_y = sy + (sh - mh) / 2;
+    let centered_x = sx + (sw - mw) / 2;
+
+    let side = if prev_side == -1 {
+        if left_fits {
+            -1
+        } else if right_fits {
+            1
+        } else if below_fits {
+            2
+        } else if above_fits {
+            -2
+        } else {
+            let right_space = (wx + ww - margin) - (sx + sw);
+            let left_space = sx - (wx + margin);
+            if left_space >= right_space { -1 } else { 1 }
+        }
+    } else if prev_side == 2 {
+        if right_fits {
+            1
+        } else if left_fits {
+            -1
+        } else if below_fits {
+            2
+        } else if above_fits {
+            -2
+        } else {
+            1
+        }
+    } else if prev_side == -2 {
+        if right_fits {
+            1
+        } else if left_fits {
+            -1
+        } else if above_fits {
+            -2
+        } else if below_fits {
+            2
+        } else {
+            1
+        }
+    } else if right_fits {
+        1
+    } else if left_fits {
+        -1
+    } else if below_fits {
+        2
+    } else if above_fits {
+        -2
+    } else {
+        let right_space = (wx + ww - margin) - (sx + sw);
+        let left_space = sx - (wx + margin);
+        if left_space > right_space { -1 } else { 1 }
+    };
+
+    let (mx, my) = match side {
+        -1 => (sx - gap - mw, centered_y),
+        2 => (centered_x, sy + sh + gap),
+        -2 => (centered_x, sy - gap - mh),
+        _ => (sx + sw + gap, centered_y),
+    };
+    let (cx, cy) = clamp_point_to_work_area(mx, my, mw, mh, wx, wy, ww, wh);
+    (cx, cy, side)
+}
+
+fn attach_preview_owner(settings_hwnd: HWND, main_hwnd: HWND) {
+    unsafe {
+        // Lift main out of HWND_BOTTOM and TOPMOST band BEFORE setting owner,
+        // otherwise Win32 drags the owner (Settings) down to HWND_BOTTOM.
+        let _ = SetWindowPos(
+            main_hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            main_hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowLongPtrW(main_hwnd, GWLP_HWNDPARENT, settings_hwnd.0 as isize);
+        let _ = SetWindowPos(
+            main_hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            settings_hwnd,
+            main_hwnd,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn detach_preview_owner(app: &AppHandle, restore_topmost: bool) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(m_hwnd) = main_win.hwnd() {
+            let m_hwnd = HWND(m_hwnd.0 as *mut c_void);
+            unsafe {
+                let _ = SetWindowLongPtrW(m_hwnd, GWLP_HWNDPARENT, 0);
+                if restore_topmost {
+                    let _ = SetWindowPos(
+                        m_hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn sync_preview_window_position(app: &AppHandle, allow_nudge_settings: bool) {
+    let is_preview = app
+        .try_state::<WindowState>()
+        .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+        .unwrap_or(false);
+    if !is_preview {
+        return;
+    }
+    let (Some(settings_win), Some(main_win)) = (
+        app.get_webview_window("settings"),
+        app.get_webview_window("main"),
+    ) else {
+        return;
+    };
+    if settings_win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let monitor = settings_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| monitor_at_cursor(&settings_win));
+    let Some(monitor) = monitor else {
+        position_main_window(app, &main_win);
+        return;
+    };
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let wx = work.position.x;
+    let wy = work.position.y;
+    let ww = work.size.width as i32;
+    let wh = work.size.height as i32;
+    let gap = (12.0 * scale).round() as i32;
+    let margin = (10.0 * scale).round() as i32;
+
+    let mut s_pos = settings_win
+        .outer_position()
+        .unwrap_or(PhysicalPosition::new(wx + margin, wy + margin));
+    let s_size = settings_win.outer_size().ok();
+    let sw = s_size
+        .map(|s| s.width as i32)
+        .unwrap_or((SETTINGS_WIN_LOGICAL_W * scale).round() as i32);
+    let sh = s_size
+        .map(|s| s.height as i32)
+        .unwrap_or((SETTINGS_WIN_LOGICAL_H * scale).round() as i32);
+
+    let m_size = main_win.outer_size().ok();
+    let mw = m_size
+        .map(|s| s.width as i32)
+        .filter(|&w| w > 100)
+        .unwrap_or((MAIN_WIN_LOGICAL_W * scale).round() as i32);
+    let mh = m_size
+        .map(|s| s.height as i32)
+        .filter(|&h| h > 100)
+        .unwrap_or((MAIN_WIN_LOGICAL_H * scale).round() as i32);
+
+    let prev_side = app
+        .try_state::<WindowState>()
+        .map(|s| s.preview_dock_side.load(Ordering::SeqCst))
+        .unwrap_or(1);
+
+    // Only nudge settings window left on initial open when screen is narrower than both side-by-side
+    if allow_nudge_settings
+        && s_pos.x + sw + gap + mw > wx + ww - margin
+        && s_pos.x - gap - mw < wx + margin
+        && sw + gap + mw <= ww - margin * 2
+    {
+        let target_sx = wx + margin;
+        if s_pos.x > target_sx + 4 {
+            if let Some(st) = app.try_state::<WindowState>() {
+                mark_programmatic_move(&st.settings_programmatic_move_until);
+            }
+            let _ = settings_win.set_position(PhysicalPosition::new(target_sx, s_pos.y));
+            s_pos.x = target_sx;
+        }
+    }
+
+    let (cx, cy, next_side) = compute_docked_preview_position(
+        s_pos.x, s_pos.y, sw, sh, mw, mh, wx, wy, ww, wh, gap, margin, prev_side,
+    );
+    if let Some(st) = app.try_state::<WindowState>() {
+        st.preview_dock_side.store(next_side, Ordering::SeqCst);
+        mark_programmatic_move(&st.main_programmatic_move_until);
+    }
+    if let Ok(m_hwnd) = main_win.hwnd() {
+        let hwnd = HWND(m_hwnd.0 as *mut c_void);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                cx,
+                cy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        let _ = main_win.set_position(PhysicalPosition::new(cx, cy));
+    }
+}
+
+fn show_main_window_for_preview(app: &AppHandle, window: &WebviewWindow) {
+    let mut show_gen: u64 = 0;
+    if let Some(state) = app.try_state::<WindowState>() {
+        if let Ok(mut guard) = state.last_shown.lock() {
+            *guard = Some(Instant::now());
+        }
+        state.main_hide_gen.fetch_add(1, Ordering::SeqCst);
+        show_gen = state.main_show_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        state.visible.store(true, Ordering::SeqCst);
+    }
+
+    // Always compute & apply window positions OUTSIDE with_webview to avoid WebView2 deadlocks.
+    // Do NOT attach GWLP_HWNDPARENT yet while main is still parked at HWND_BOTTOM.
+    sync_preview_window_position(app, true);
+    let settings_hwnd_opt = app
+        .get_webview_window("settings")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
+
+    let app_h = app.clone();
+    let win_for_wv = window.clone();
+    let _ = window.with_webview(move |wv| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use windows_core::Interface;
+
+        let still_preview = app_h
+            .try_state::<WindowState>()
+            .map(|s| {
+                s.appearance_preview_active.load(Ordering::SeqCst)
+                    && s.visible.load(Ordering::SeqCst)
+                    && s.main_show_gen.load(Ordering::SeqCst) == show_gen
+            })
+            .unwrap_or(false);
+        if !still_preview {
+            return;
+        }
+
+        let controller = wv.controller();
+        let _ = controller.SetIsVisible(true);
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let _ = core3.Resume();
+            }
+        }
+
+        if let Ok(raw_hwnd) = win_for_wv.hwnd() {
+            let m_hwnd = HWND(raw_hwnd.0 as *mut c_void);
+            let ex = GetWindowLongW(m_hwnd, GWL_EXSTYLE) as u32;
+            let _ = SetWindowLongW(
+                m_hwnd,
+                GWL_EXSTYLE,
+                (ex & !(WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) as i32,
+            );
+            let _ = EnableWindow(m_hwnd, BOOL(1));
+            if let Some(s_raw) = settings_hwnd_opt {
+                let s_hwnd = HWND(s_raw as *mut c_void);
+                attach_preview_owner(s_hwnd, m_hwnd);
+                set_cloaked(m_hwnd, false);
+                let _ = SetForegroundWindow(s_hwnd);
+            } else {
+                let _ = SetWindowPos(
+                    m_hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                let _ = SetWindowPos(
+                    m_hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                set_cloaked(m_hwnd, false);
+            }
+        } else {
+            let _ = win_for_wv.show();
+        }
+
+        let _ = app_h.emit("launcher://shown", ());
+        let _ = app_h.emit("launcher://preview-mode", json!({ "active": true }));
+    });
+}
+
+pub fn set_appearance_live_preview(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    if !enabled {
+        let was_active = app
+            .try_state::<WindowState>()
+            .map(|s| s.appearance_preview_active.swap(false, Ordering::SeqCst))
+            .unwrap_or(false);
+        detach_preview_owner(app, false);
+        if was_active {
+            let _ = app.emit("launcher://preview-mode", json!({ "active": false }));
+            hide_main_window_internal(app, true);
+        }
+        return Ok(false);
+    }
+
+    if app.get_webview_window("settings").is_none() {
+        return Ok(false);
+    }
+
+    if let Some(state) = app.try_state::<WindowState>() {
+        state.appearance_preview_active.store(true, Ordering::SeqCst);
+        state.preview_dock_side.store(1, Ordering::SeqCst);
+    }
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        show_main_window_for_preview(app, &main_win);
+        return Ok(true);
+    }
+
+    if let Some(state) = app.try_state::<WindowState>() {
+        state.main_pending_show.store(true, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = create_main_window(&handle) {
+            logger::error("window", &format!("preview create main failed: {e}"));
+            if let Some(st) = handle.try_state::<WindowState>() {
+                st.appearance_preview_active.store(false, Ordering::SeqCst);
+                st.main_pending_show.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+    Ok(true)
+}
+
+fn hide_main_window_internal(app: &AppHandle, exiting_preview: bool) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    if !exiting_preview {
+        let is_preview = app
+            .try_state::<WindowState>()
+            .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        if is_preview {
+            // Live appearance preview is owned by Settings and cannot be dismissed standalone.
+            return;
+        }
+    }
     let raw_hwnd = window.hwnd().ok().map(|h| HWND(h.0 as *mut c_void));
     let mut restore_hwnd: Option<HWND> = None;
     let mut hide_gen: Option<u64> = None;
     if let Some(state) = app.try_state::<WindowState>() {
+        if exiting_preview && state.appearance_preview_active.swap(false, Ordering::SeqCst) {
+            let _ = app.emit("launcher://preview-mode", json!({ "active": false }));
+        }
         let was_visible = state.visible.swap(false, Ordering::SeqCst);
         if !was_visible {
             return;
         }
         state.frontend_blur_suppress.store(false, Ordering::SeqCst);
         hide_gen = Some(state.main_hide_gen.fetch_add(1, Ordering::SeqCst) + 1);
-        if let Ok(guard) = state.prev_foreground.lock() {
-            if let Some(prev) = *guard {
-                if prev != 0 {
-                    restore_hwnd = Some(HWND(prev as *mut c_void));
+        if !exiting_preview {
+            if let Ok(guard) = state.prev_foreground.lock() {
+                if let Some(prev) = *guard {
+                    if prev != 0 {
+                        restore_hwnd = Some(HWND(prev as *mut c_void));
+                    }
                 }
             }
         }
@@ -2292,7 +2734,7 @@ pub fn hide_main_window(app: &AppHandle) {
     set_webview_visible(&window, false);
     if let Some(hwnd) = raw_hwnd {
         set_cloaked(hwnd, true);
-        if was_foreground {
+        if !exiting_preview && was_foreground {
             if let Some(prev) = restore_hwnd {
                 if prev != hwnd {
                     unsafe {
@@ -2311,6 +2753,10 @@ pub fn hide_main_window(app: &AppHandle) {
     if let Some(gen) = hide_gen {
         schedule_main_idle_cleanup(app, gen);
     }
+}
+
+pub fn hide_main_window(app: &AppHandle) {
+    hide_main_window_internal(app, false);
 }
 
 fn schedule_main_idle_cleanup(app: &AppHandle, gen: u64) {
@@ -2427,6 +2873,9 @@ pub fn toggle_main_window(app: &AppHandle) {
 
 pub fn should_auto_hide_on_blur(app: &AppHandle) -> bool {
     if let Some(state) = app.try_state::<WindowState>() {
+        if state.appearance_preview_active.load(Ordering::SeqCst) {
+            return false;
+        }
         if !state.hide_on_blur.load(Ordering::SeqCst) {
             return false;
         }
@@ -2458,6 +2907,13 @@ pub fn open_settings_window(app: &AppHandle, tab: Option<String>) -> Result<(), 
             unsafe {
                 let _ = SetForegroundWindow(HWND(raw_hwnd.0 as *mut c_void));
             }
+        }
+        if app
+            .try_state::<WindowState>()
+            .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+            .unwrap_or(false)
+        {
+            sync_preview_window_position(app, false);
         }
         if let Some(t) = tab {
             let _ = app.emit("launcher://settings-navigate", json!({ "tab": t }));
@@ -2534,18 +2990,38 @@ pub fn open_settings_window(app: &AppHandle, tab: Option<String>) -> Result<(), 
     win.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { .. } => {
             logger::info("window", "settings window close requested");
+            let _ = set_appearance_live_preview(&app_handle, false);
             if let Some(hk) = app_handle.try_state::<crate::hotkey::HotkeyManager>() {
                 hk.set_paused(false);
             }
         }
         WindowEvent::Moved(pos) => {
             record_window_position(&app_handle, &moved_settings_win, *pos, true);
+            if app_handle
+                .try_state::<WindowState>()
+                .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+                .unwrap_or(false)
+                && !moved_settings_win.is_minimized().unwrap_or(false)
+            {
+                sync_preview_window_position(&app_handle, false);
+            }
+        }
+        WindowEvent::Resized(_) => {
+            if app_handle
+                .try_state::<WindowState>()
+                .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+                .unwrap_or(false)
+                && !moved_settings_win.is_minimized().unwrap_or(false)
+            {
+                sync_preview_window_position(&app_handle, false);
+            }
         }
         WindowEvent::ThemeChanged(_) => {
             handle_system_theme_changed(&app_handle);
         }
         WindowEvent::Destroyed => {
             logger::info("window", "settings window destroyed");
+            let _ = set_appearance_live_preview(&app_handle, false);
             if let Some(hk) = app_handle.try_state::<crate::hotkey::HotkeyManager>() {
                 hk.set_paused(false);
             }
@@ -2596,6 +3072,7 @@ pub fn minimize_settings_window(app: &AppHandle) {
 }
 
 pub fn close_settings_window(app: &AppHandle) {
+    let _ = set_appearance_live_preview(app, false);
     if let Some(hk) = app.try_state::<crate::hotkey::HotkeyManager>() {
         hk.set_paused(false);
     }
@@ -3004,6 +3481,45 @@ mod tests {
 
         let en_us = classify_ime_profile(0x0409_0409, None);
         assert_eq!(en_us.kind, ImeProfileKind::NonChineseLayout);
+    }
+
+    #[test]
+    fn docked_preview_flips_at_edges_and_stays_inside_work_area() {
+        // Default right side fits on 1920x1040
+        let (x, y, side) = compute_docked_preview_position(
+            200, 200, 820, 560, 680, 446, 0, 0, 1920, 1040, 12, 10, 1,
+        );
+        assert_eq!(side, 1);
+        assert_eq!(x, 200 + 820 + 12);
+        assert_eq!(y, 200 + (560 - 446) / 2);
+
+        // Dragged near right edge -> flips to left side
+        let (lx, _ly, lside) = compute_docked_preview_position(
+            1060, 200, 820, 560, 680, 446, 0, 0, 1920, 1040, 12, 10, 1,
+        );
+        assert_eq!(lside, -1);
+        assert_eq!(lx, 1060 - 12 - 680);
+
+        // Dragged near left edge while docked left -> flips back to right side
+        let (rx, _ry, rside) = compute_docked_preview_position(
+            40, 200, 820, 560, 680, 446, 0, 0, 1920, 1040, 12, 10, -1,
+        );
+        assert_eq!(rside, 1);
+        assert_eq!(rx, 40 + 820 + 12);
+
+        // Narrow screen where neither side fits -> tries below
+        let (_bx, by, bside) = compute_docked_preview_position(
+            100, 20, 820, 500, 680, 446, 0, 0, 1280, 1040, 12, 10, 1,
+        );
+        assert_eq!(bside, 2);
+        assert_eq!(by, 20 + 500 + 12);
+
+        // Very tight screen -> always clamped within work area
+        let (cx, cy, _cside) = compute_docked_preview_position(
+            100, 100, 820, 560, 680, 446, 0, 0, 1024, 720, 12, 10, 1,
+        );
+        assert!(cx >= 0 && cx + 680 <= 1024);
+        assert!(cy >= 0 && cy + 446 <= 720);
     }
 
     #[test]

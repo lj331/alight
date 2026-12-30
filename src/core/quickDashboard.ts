@@ -72,6 +72,24 @@ export function normalizeDashboardQuickModules(
   return out;
 }
 
+export interface QuickDashboardCardModel {
+  id: string;
+  moduleId: QuickDashboardModuleId;
+  commandId: string;
+  title: string;
+  statusLabel: string;
+  statusTone: "active" | "warn" | "idle";
+  subtitle: string;
+  detailSubtitle: string;
+  icon: string;
+  iconDataUrl?: string;
+  badgeColor: string;
+  primaryActionLabel: string;
+  secondaryActionLabel?: string;
+  onPrimaryAction: () => void | Promise<void>;
+  onSecondaryAction?: () => void | Promise<void>;
+}
+
 export interface QuickDashboardRowDeps {
   settings: AppSettings;
   clashStatus: ClashRuntimeStatus | null;
@@ -88,9 +106,9 @@ export interface QuickDashboardRowDeps {
   onOpenSubView: (req: SubViewRequest) => void;
 }
 
-export function buildQuickDashboardRows(
+export function buildQuickDashboardCards(
   deps: QuickDashboardRowDeps
-): ResultRowModel[] {
+): QuickDashboardCardModel[] {
   const {
     settings,
     clashStatus,
@@ -103,11 +121,10 @@ export function buildQuickDashboardRows(
     settings.core.general.dashboardQuickModules
   );
 
-  const rows: ResultRowModel[] = [];
-  orderedIds.forEach((id, orderIdx) => {
+  const cards: QuickDashboardCardModel[] = [];
+  orderedIds.forEach((id) => {
     const modEnabled = settings.modules[id]?.enabled !== false;
     if (!modEnabled) return;
-    const score = 2200 - orderIdx * 10;
 
     if (id === "mod-clash-rules") {
       if (
@@ -122,28 +139,31 @@ export function buildQuickDashboardRows(
       const modeRaw = (clashStatus.proxyMode || "").trim().toLowerCase();
       const modeLabel =
         modeRaw === "global"
-          ? "全局模式"
+          ? "全局"
           : modeRaw === "direct"
-          ? "直连模式"
-          : "规则模式";
+          ? "直连"
+          : "规则";
       const activeChannels =
         clashStatus.sysProxyEnabled && clashStatus.tunEnabled
-          ? "系统代理 + TUN"
+          ? "系统 + TUN"
           : clashStatus.tunEnabled
           ? "TUN"
           : "系统代理";
 
-      rows.push({
+      cards.push({
         id: "dashboard:clash-toggle",
         moduleId: "mod-clash-rules",
         commandId: "mod-clash-rules.toggle",
-        title: clashStatus.proxyActive
-          ? `代理已开启 · ${activeChannels}`
-          : "代理已关闭",
-        subtitle: `${clashStatus.clientName || "Clash"} · ${modeLabel}`,
-        score,
+        title: "Clash 代理",
+        statusLabel: clashStatus.proxyActive ? "已开启" : "已关闭",
+        statusTone: clashStatus.proxyActive ? "active" : "idle",
+        subtitle: clashStatus.proxyActive
+          ? `${modeLabel} · ${activeChannels}`
+          : `${clashStatus.clientName || "Clash"} · 回车开启`,
+        detailSubtitle: clashStatus.proxyActive
+          ? `${clashStatus.clientName || "Clash"} · ${modeLabel}模式 · ${activeChannels}通道`
+          : `${clashStatus.clientName || "Clash"} · 当前未启用代理 · 回车一键开启`,
         icon: "mod-clash-rules",
-        tagText: clashStatus.proxyActive ? "已开启" : "已关闭",
         badgeColor: clashStatus.proxyActive ? "#22c55e" : "#64748b",
         primaryActionLabel: clashStatus.proxyActive ? "关闭代理" : "开启代理",
         secondaryActionLabel: "打开面板",
@@ -162,28 +182,34 @@ export function buildQuickDashboardRows(
       if (!vaultStatus) return;
       const isUnlocked = Boolean(vaultStatus.attached && vaultStatus.unlocked);
       const driveInfo = vaultStatus.letter ? `${vaultStatus.letter}:` : "";
-      const title = isUnlocked
-        ? `私密保险库已解锁${driveInfo ? ` · ${driveInfo}` : ""}`
-        : vaultStatus.configured
-        ? "私密保险库已锁定"
-        : "私密保险库未初始化";
       const subtitle = isUnlocked
-        ? "回车立即安全锁定"
+        ? driveInfo
+          ? `${driveInfo} 盘已挂载 · 回车锁定`
+          : "回车安全锁定"
         : vaultStatus.configured
         ? "回车打开解锁界面"
-        : "回车进入保险库初始化";
+        : "回车进入初始化";
 
-      rows.push({
+      cards.push({
         id: "dashboard:private-vault",
         moduleId: "mod-private-vault",
         commandId: isUnlocked
           ? "mod-private-vault.lock"
           : "mod-private-vault.open",
-        title,
+        title: "私密保险库",
+        statusLabel: isUnlocked
+          ? "已解锁"
+          : vaultStatus.configured
+          ? "已锁定"
+          : "未初始化",
+        statusTone: isUnlocked ? "warn" : "idle",
         subtitle,
-        score,
+        detailSubtitle: isUnlocked
+          ? `BitLocker 加密卷 · ${driveInfo ? `${driveInfo} 盘已挂载` : "已挂载"} · 回车一键锁定`
+          : vaultStatus.configured
+          ? "BitLocker 加密卷 · 当前已安全锁定 · 回车解锁"
+          : "BitLocker 加密卷 · 尚未完成初始化 · 回车设置",
         icon: "mod-private-vault",
-        tagText: isUnlocked ? "已解锁" : "已锁定",
         badgeColor: isUnlocked ? "#f59e0b" : "#64748b",
         primaryActionLabel: isUnlocked
           ? "一键锁定"
@@ -212,16 +238,17 @@ export function buildQuickDashboardRows(
     if (id === "bridge-tailremote") {
       const iconDataUrl = bridgesStatus?.tailremote?.iconDataUrl;
       if (tailremoteStatus && !tailremoteStatus.installed) {
-        rows.push({
+        cards.push({
           id: "dashboard:tailremote",
           moduleId: "bridge-tailremote",
           commandId: "bridge-tailremote.status",
-          title: "TailRemote 未安装",
-          subtitle: "请先安装 TailRemote 或在设置中指定路径",
-          score,
+          title: "TailRemote",
+          statusLabel: "未安装",
+          statusTone: "idle",
+          subtitle: "点击打开面板查看路径",
+          detailSubtitle: "远程桌面控制 · 点击打开面板查看安装路径",
           icon: "bridge-tailremote",
           iconDataUrl,
-          tagText: "未安装",
           badgeColor: "#64748b",
           primaryActionLabel: "打开面板",
           onPrimaryAction: deps.onOpenTailremoteUi,
@@ -229,33 +256,28 @@ export function buildQuickDashboardRows(
         return;
       }
       const running = Boolean(tailremoteStatus?.running);
+      const isRelayed = Boolean(tailremoteStatus?.isRelayed);
       const sessionMeta =
         running && tailremoteStatus?.sessionCount
-          ? ` · ${tailremoteStatus.sessionCount} 个会话`
+          ? `${tailremoteStatus.sessionCount} 个会话`
           : running
-          ? " · 等待连接"
-          : " · 后台未运行";
-      rows.push({
+          ? "等待连接"
+          : "后台未运行";
+
+      cards.push({
         id: "dashboard:tailremote",
         moduleId: "bridge-tailremote",
         commandId: "bridge-tailremote.status",
-        title: running ? `TailRemote 运行中${sessionMeta}` : "TailRemote 已停止",
-        subtitle: tailremoteStatus?.isRelayed
-          ? "检测到中继线路，建议检查 Clash 直连规则"
-          : "回车启停被控端",
-        score,
+        title: "TailRemote",
+        statusLabel: isRelayed ? "中继" : running ? "运行中" : "已停止",
+        statusTone: isRelayed ? "warn" : running ? "active" : "idle",
+        subtitle: isRelayed ? "建议检查 Clash 直连" : sessionMeta,
+        detailSubtitle: `远程桌面控制 · ${
+          isRelayed ? "当前走中继线路，建议检查 Clash 直连" : sessionMeta
+        }`,
         icon: "bridge-tailremote",
         iconDataUrl,
-        tagText: tailremoteStatus?.isRelayed
-          ? "中继"
-          : running
-          ? "运行中"
-          : "已停止",
-        badgeColor: tailremoteStatus?.isRelayed
-          ? "#f59e0b"
-          : running
-          ? "#22c55e"
-          : "#64748b",
+        badgeColor: isRelayed ? "#f59e0b" : running ? "#22c55e" : "#64748b",
         primaryActionLabel: running ? "停止" : "启动",
         secondaryActionLabel: "扫码面板",
         onPrimaryAction: () => deps.onToggleTailremote(!running),
@@ -270,20 +292,21 @@ export function buildQuickDashboardRows(
         return;
       }
       const running = Boolean(miStatus?.running);
-      rows.push({
+      cards.push({
         id: "dashboard:mi-hyperconnect",
         moduleId: "bridge-mi-hyperconnect",
         commandId: running
           ? "bridge-mi-hyperconnect.send"
           : "bridge-mi-hyperconnect.status",
-        title: running ? "小米互联运行中" : "小米互联已停止",
-        subtitle: running
-          ? "回车发送文件（自动带入剪贴板）"
-          : "回车启动后台服务",
-        score,
+        title: "小米互联",
+        statusLabel: running ? "运行中" : "已停止",
+        statusTone: running ? "active" : "idle",
+        subtitle: running ? "回车发送剪贴板文件" : "回车启动后台服务",
+        detailSubtitle: `局域网极速快传 · ${
+          running ? "服务运行中 · 回车发送剪贴板文件" : "后台服务未运行 · 回车启动"
+        }`,
         icon: "bridge-mi-hyperconnect",
         iconDataUrl,
-        tagText: running ? "运行中" : "已停止",
         badgeColor: running ? "#22c55e" : "#64748b",
         primaryActionLabel: running ? "发送文件" : "启动服务",
         secondaryActionLabel: running ? "停止服务" : "启动服务",
@@ -295,5 +318,29 @@ export function buildQuickDashboardRows(
     }
   });
 
-  return rows;
+  return cards;
+}
+
+export function buildQuickDashboardRows(
+  deps: QuickDashboardRowDeps
+): ResultRowModel[] {
+  return buildQuickDashboardCards(deps).map((card, idx) => ({
+    id: card.id,
+    moduleId: card.moduleId,
+    commandId: card.commandId,
+    title:
+      card.moduleId === "mod-private-vault" && card.statusTone === "warn"
+        ? `${card.title}${card.subtitle.includes(":") ? ` · ${card.subtitle.split(" ")[0]}` : ""} · ${card.statusLabel}`
+        : `${card.title} · ${card.statusLabel}`,
+    subtitle: card.subtitle,
+    score: 2200 - idx * 10,
+    icon: card.icon,
+    iconDataUrl: card.iconDataUrl,
+    tagText: card.statusLabel,
+    badgeColor: card.badgeColor,
+    primaryActionLabel: card.primaryActionLabel,
+    secondaryActionLabel: card.secondaryActionLabel,
+    onPrimaryAction: card.onPrimaryAction,
+    onSecondaryAction: card.onSecondaryAction,
+  }));
 }

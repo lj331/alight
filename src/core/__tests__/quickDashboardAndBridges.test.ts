@@ -4,6 +4,7 @@ import { clearTailremoteStatusCache } from "../../modules/bridges/tailremote";
 import { clearArgusProcCache } from "../../modules/bridges/argus";
 import { getUpdateSummaryLine, parseReleaseNotes } from "../releaseNotes";
 import {
+  buildQuickDashboardCards,
   buildQuickDashboardRows,
   normalizeDashboardQuickModules,
 } from "../quickDashboard";
@@ -155,6 +156,63 @@ describe("quickDashboard", () => {
     expect(rows[0].tagText).toBe("中继");
     expect(rows[1].title).toContain("V:");
     expect(rows[1].primaryActionLabel).toBe("一键锁定");
+
+    const cards = buildQuickDashboardCards({
+      settings,
+      clashStatus: {
+        clientKind: "clash-party",
+        clientName: "Clash Party",
+        clientRunning: true,
+        clientExePath: null,
+        coreRunning: true,
+        coreVersion: "1.19.0",
+        controllerChannel: "pipe",
+        sysProxyEnabled: true,
+        sysProxyServer: "127.0.0.1:7890",
+        tunEnabled: false,
+        tunStack: null,
+        mixedPort: 7890,
+        proxyMode: "rule",
+        proxyActive: true,
+        rulesSupported: true,
+        detectedClients: [],
+      },
+      vaultStatus,
+      tailremoteStatus: {
+        installed: true,
+        running: true,
+        ready: true,
+        device: "PC",
+        version: "2.5.1",
+        url: "https://pc.ts.net:7443",
+        directUrl: "",
+        directEnabled: false,
+        sessions: ["1080p relay:hkg"],
+        sessionCount: 1,
+        isRelayed: true,
+        relayRegions: ["hkg"],
+        peers: [],
+        hints: [],
+        actions: [],
+        error: null,
+      },
+      miStatus: { installed: true, running: true, receiveDir: "D:\\Mi" },
+      bridgesStatus: null,
+      onToggleClash: vi.fn().mockResolvedValue(undefined),
+      onLockVault: vi.fn().mockResolvedValue(undefined),
+      onToggleTailremote: vi.fn().mockResolvedValue(undefined),
+      onOpenTailremoteUi: vi.fn().mockResolvedValue(undefined),
+      onSendMiFile: vi.fn().mockResolvedValue(undefined),
+      onToggleMiDaemon: vi.fn().mockResolvedValue(undefined),
+      onOpenSubView: vi.fn(),
+    });
+    expect(cards.map((c) => c.title)).toEqual([
+      "TailRemote",
+      "私密保险库",
+      "Clash 代理",
+    ]);
+    expect(cards[0].statusTone).toBe("warn");
+    expect(cards[2].statusTone).toBe("active");
   });
 });
 

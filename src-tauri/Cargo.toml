@@ -1,6 +1,6 @@
 [package]
 name = "alight"
-version = "0.2.2"
+version = "0.2.3"
 description = "Alight — Windows lightweight command hub"
 authors = ["lj331"]
 edition = "2021"
@@ -45,6 +45,12 @@ windows = { version = "0.58", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Globalization",
   "Win32_Networking_WinInet",
+  "Win32_Devices_Bluetooth",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
+  "Win32_System_IO",
+  "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming",
 ] }
 
 [target.'cfg(windows)'.dependencies]

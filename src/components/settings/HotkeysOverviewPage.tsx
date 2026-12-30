@@ -5,6 +5,14 @@ import {
 } from "../../core/settingsStore";
 import type { LauncherModule } from "../../core/types";
 import { findWeChatApp, normalizePathKey } from "../../modules/app-launcher";
+import {
+  btDeviceCommandId,
+  normalizeMacCompact,
+} from "../../modules/bluetooth";
+import {
+  WINDOWS_SETTING_PAGES,
+  winsetCommandId,
+} from "../../modules/windows-settings/pages";
 import { ALL_MODULES } from "../../modules";
 import { ModuleIcon } from "../ModuleIcon";
 import { HotkeyPill } from "./HotkeyPill";
@@ -45,6 +53,7 @@ export const HotkeysOverviewPage: React.FC<HotkeysOverviewPageProps> = ({
   conflictIds,
   bridgesStatus,
   apps,
+  bluetoothDevices,
   recordingTarget,
   onStartRecord,
   onCancelRecord,
@@ -156,6 +165,74 @@ export const HotkeysOverviewPage: React.FC<HotkeysOverviewPageProps> = ({
         });
       }
 
+      // Dynamic Windows setting pages configured in mod-system-actions
+      if (modId === "mod-system-actions") {
+        for (const page of WINDOWS_SETTING_PAGES) {
+          const cmdId = winsetCommandId(page.id);
+          if (seenIds.has(cmdId)) continue;
+          const entry = settings.commands[cmdId];
+          if (!entry) continue;
+          const hasRelevantState =
+            Boolean(entry.hotkey) ||
+            entry.enabled === false ||
+            conflictIds.includes(cmdId);
+          if (!hasRelevantState) continue;
+          seenIds.add(cmdId);
+          const status = getCommandStatus(settings, modId, cmdId, conflictIds);
+          rows.push({
+            id: cmdId,
+            mod,
+            title: page.title,
+            iconKey: page.isBluetoothPage
+              ? "cmd-bluetooth"
+              : "mod-windows-settings",
+            hotkey: entry.hotkey ?? "",
+            alias: entry.alias ?? "",
+            enabled: entry.enabled ?? true,
+            isDynamic: true,
+            status,
+          });
+        }
+      }
+
+      // Dynamic paired Bluetooth devices configured in mod-bluetooth
+      if (modId === "mod-bluetooth") {
+        const btByMac = new Map(
+          bluetoothDevices.map((d) => [normalizeMacCompact(d.address), d])
+        );
+        for (const [cmdId, entry] of Object.entries(settings.commands)) {
+          if (!cmdId.startsWith("mod-bluetooth.dev_") || seenIds.has(cmdId)) {
+            continue;
+          }
+          const hasRelevantState =
+            Boolean(entry.hotkey) ||
+            entry.enabled === false ||
+            conflictIds.includes(cmdId);
+          if (!hasRelevantState) continue;
+          seenIds.add(cmdId);
+          const mac = normalizeMacCompact(cmdId.slice("mod-bluetooth.dev_".length));
+          const matchedDev = btByMac.get(mac);
+          const status = getCommandStatus(settings, modId, cmdId, conflictIds);
+          rows.push({
+            id: cmdId,
+            mod,
+            title: matchedDev?.name ?? `蓝牙设备 (${mac.toUpperCase()})`,
+            iconKey:
+              matchedDev &&
+              (matchedDev.category === "headset" || matchedDev.category === "audio")
+                ? "cmd-headset"
+                : "cmd-bluetooth",
+            hotkey: entry.hotkey ?? "",
+            alias: entry.alias ?? "",
+            enabled: entry.enabled ?? true,
+            isDynamic: true,
+            status,
+          });
+        }
+        // Also ensure btDeviceCommandId keeps symbol live if referenced
+        void btDeviceCommandId;
+      }
+
       // Dynamic run presets
       if (modId === "mod-run") {
         const presets = getConfiguredPresets(modConfig);
@@ -190,7 +267,7 @@ export const HotkeysOverviewPage: React.FC<HotkeysOverviewPageProps> = ({
     }
 
     return rows;
-  }, [settings, conflictIds, bridgesStatus, apps]);
+  }, [settings, conflictIds, bridgesStatus, apps, bluetoothDevices]);
 
   const counts = useMemo(() => {
     return {

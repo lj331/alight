@@ -60,6 +60,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
       glassOpacity: 0.34,
       accentColor: "#38bdf8",
       showMemoryInFooter: true,
+      glassPreset: "native",
+      specularRim: true,
+      keyboardFx: true,
+      contrastGuard: true,
+      opticalIconBalance: true,
     },
     backup: {
       autoBackupOnExit: false,
@@ -174,6 +179,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
       config: {
         confirmDanger: true,
       },
+    },
+    "mod-bluetooth": {
+      enabled: true,
+      config: {},
+    },
+    "mod-recent-files": {
+      enabled: true,
+      config: {},
     },
     "mod-private-vault": {
       enabled: true,
@@ -319,6 +332,22 @@ export const DEFAULT_SETTINGS: AppSettings = {
     "mod-system-actions.logs": {
       enabled: true,
       alias: "logs",
+      hotkey: "",
+      scope: "global",
+    },
+    "mod-system-actions.settings_open": {
+      enabled: true,
+      hotkey: "",
+      scope: "global",
+    },
+    "mod-bluetooth.list": {
+      enabled: true,
+      alias: "bt",
+      hotkey: "",
+      scope: "global",
+    },
+    "mod-recent-files.open": {
+      enabled: true,
       hotkey: "",
       scope: "global",
     },

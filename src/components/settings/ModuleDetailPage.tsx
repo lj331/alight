@@ -28,6 +28,16 @@ import {
   getEffectiveConnectors,
 } from "../../modules/quick-tools";
 import {
+  btDeviceCommandId,
+  normalizeMacCompact,
+} from "../../modules/bluetooth";
+import {
+  WINDOWS_SETTING_CATEGORIES,
+  WINDOWS_SETTING_PAGES,
+  winsetCommandId,
+  type WindowsSettingCategory,
+} from "../../modules/windows-settings/pages";
+import {
   FILE_SEARCH_ENGINE_FIELD,
   RUN_MODE_LABEL,
   RUN_MODE_OPTIONS,
@@ -268,6 +278,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
   bridgesStatus,
   scripts,
   apps,
+  bluetoothDevices,
   fxRates,
   recordingTarget,
   onStartRecord,
@@ -280,6 +291,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
   onUpsertDynamicCommand,
   onDeleteDynamicCommand,
   onRefreshFx,
+  onRefreshBluetooth,
   onRescanScripts,
   onRefreshBridges,
 }) => {
@@ -309,6 +321,12 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
   // Quick-tools colloquial connector input state
   const [connectorInput, setConnectorInput] = useState("");
 
+  // Windows settings filter state (merged into mod-system-actions)
+  const [winsetQuery, setWinsetQuery] = useState("");
+  const [winsetCategory, setWinsetCategory] = useState<
+    "all" | "featured" | WindowsSettingCategory
+  >("all");
+
   const modId = mod.manifest.id;
   const modEntry = settings.modules[modId];
   const moduleEnabled = modEntry?.enabled ?? mod.manifest.defaultEnabled;
@@ -331,6 +349,8 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
     setPresetShell("powershell");
     setPresetMode("output");
     setConnectorInput("");
+    setWinsetQuery("");
+    setWinsetCategory("all");
     setShowClashScriptSetup(false);
     setShowBridgeGuide(false);
     if (modId === "mod-clash-rules") {
@@ -1387,6 +1407,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
                 commandId={sc.id}
                 iconKey="mod-app-launcher"
                 iconDataUrl={matchedApp?.iconDataUrl}
+                iconIsMonochrome={matchedApp?.iconIsMonochrome}
                 title={sc.title}
                 subtitle={sub}
                 subtitleIsPath={Boolean(sc.appPath.trim() || matchedApp?.path)}
@@ -1502,6 +1523,7 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
                           <ModuleIcon
                             iconKey="mod-app-launcher"
                             dataUrl={app.iconDataUrl}
+                            iconIsMonochrome={app.iconIsMonochrome}
                             size="sm"
                             tile
                             className="module-icon-tile"
@@ -2000,11 +2022,308 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
           )}
         </div>
 
+        {mod.manifest.settingsSchema.length > 0 && (
+          <>
+            <div className="group-label">
+              <span>偏好设置</span>
+            </div>
+            <div className={`group-card ${!moduleEnabled ? "dimmed" : ""}`}>
+              {mod.manifest.settingsSchema.map(renderSchemaField)}
+            </div>
+          </>
+        )}
+      </>
+    );
+  };
+
+  const renderWindowsSettingsCard = () => {
+    const qLower = winsetQuery.trim().toLowerCase();
+    const filteredPages = WINDOWS_SETTING_PAGES.filter((page) => {
+      if (winsetCategory === "featured" && !page.featured) return false;
+      if (
+        winsetCategory !== "all" &&
+        winsetCategory !== "featured" &&
+        page.category !== winsetCategory
+      ) {
+        return false;
+      }
+      if (!qLower) return true;
+      const cmdId = winsetCommandId(page.id);
+      const alias = (settings.commands[cmdId]?.alias ?? "").toLowerCase();
+      return (
+        page.title.toLowerCase().includes(qLower) ||
+        page.subtitle.toLowerCase().includes(qLower) ||
+        page.keywords.some((kw) => kw.toLowerCase().includes(qLower)) ||
+        (alias && alias.includes(qLower))
+      );
+    });
+
+    return (
+      <>
         <div className="group-label">
-          <span>偏好设置</span>
+          <span>
+            Windows 系统设置 ({filteredPages.length} / {WINDOWS_SETTING_PAGES.length})
+          </span>
+          <span style={{ fontWeight: 400, color: "var(--text-3)" }}>
+            逐项开关、自定义别名或录制全局快捷键
+          </span>
         </div>
         <div className={`group-card ${!moduleEnabled ? "dimmed" : ""}`}>
-          {mod.manifest.settingsSchema.map(renderSchemaField)}
+          <div className="winset-filter-bar">
+            <div className="set-search-box">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                type="text"
+                value={winsetQuery}
+                onChange={(e) => setWinsetQuery(e.target.value)}
+                placeholder="搜索系统设置名称、英文、拼音或别名…"
+              />
+              {winsetQuery && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  onClick={() => setWinsetQuery("")}
+                  aria-label="清空系统设置搜索"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            <div className="winset-cat-pills" role="tablist" aria-label="系统设置分类筛选">
+              {WINDOWS_SETTING_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={winsetCategory === cat.id}
+                  className={`fpill ${winsetCategory === cat.id ? "active" : ""}`}
+                  onClick={() => setWinsetCategory(cat.id)}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredPages.length === 0 ? (
+            <div
+              className="card-row"
+              style={{
+                justifyContent: "center",
+                color: "var(--text-3)",
+                fontSize: "12.5px",
+                padding: "20px",
+              }}
+            >
+              当前筛选下暂无系统设置项
+            </div>
+          ) : (
+            filteredPages.map((page) => {
+              const cmdId = winsetCommandId(page.id);
+              const cmdEntry = settings.commands[cmdId];
+              const cmdEnabled = cmdEntry?.enabled ?? true;
+              const alias = cmdEntry?.alias ?? "";
+              const hotkey = cmdEntry?.hotkey ?? "";
+              const status = getCommandStatus(
+                settings,
+                modId,
+                cmdId,
+                conflictIds
+              );
+              return (
+                <CommandSettingRow
+                  key={cmdId}
+                  commandId={cmdId}
+                  iconKey={
+                    page.isBluetoothPage
+                      ? "cmd-bluetooth"
+                      : "mod-windows-settings"
+                  }
+                  title={page.title}
+                  subtitle={page.subtitle}
+                  enabled={cmdEnabled}
+                  status={status}
+                  showAlias
+                  alias={alias}
+                  onCommitAlias={(nextAlias) =>
+                    void onUpsertDynamicCommand(
+                      cmdId,
+                      cmdEnabled,
+                      nextAlias,
+                      hotkey,
+                      "global"
+                    )
+                  }
+                  hotkeyScope="global"
+                  hotkey={hotkey}
+                  isRecording={recordingTarget === cmdId}
+                  onStartRecord={onStartRecord}
+                  onCancelRecord={onCancelRecord}
+                  onCommitHotkey={(accel) =>
+                    onUpsertDynamicCommand(
+                      cmdId,
+                      cmdEnabled,
+                      alias,
+                      accel,
+                      "global"
+                    )
+                  }
+                  onToggleEnabled={() =>
+                    void onUpsertDynamicCommand(
+                      cmdId,
+                      !cmdEnabled,
+                      alias,
+                      hotkey,
+                      "global"
+                    )
+                  }
+                />
+              );
+            })
+          )}
+        </div>
+      </>
+    );
+  };
+
+  const renderBluetoothDevicesCard = () => {
+    const defaultMac = normalizeMacCompact(
+      typeof config.defaultDeviceAddress === "string"
+        ? config.defaultDeviceAddress
+        : ""
+    );
+
+    const handleRefreshBt = async () => {
+      if (busyAction === "refresh_bt") return;
+      setBusyAction("refresh_bt");
+      try {
+        const list = await onRefreshBluetooth();
+        onShowToast(`已刷新蓝牙设备列表（共 ${list.length} 台已配对设备）`, "ok");
+      } finally {
+        setBusyAction(null);
+      }
+    };
+
+    return (
+      <>
+        <div className="group-label">
+          <span>已配对设备 ({bluetoothDevices.length})</span>
+          <button
+            type="button"
+            className="group-label-link"
+            disabled={busyAction === "refresh_bt"}
+            onClick={() => void handleRefreshBt()}
+          >
+            {busyAction === "refresh_bt" ? "刷新中…" : "刷新设备"}
+          </button>
+        </div>
+        <div className={`group-card ${!moduleEnabled ? "dimmed" : ""}`}>
+          {bluetoothDevices.length === 0 ? (
+            <div
+              className="card-row"
+              style={{
+                justifyContent: "center",
+                color: "var(--text-3)",
+                fontSize: "12.5px",
+                padding: "20px",
+              }}
+            >
+              暂未检测到已配对的蓝牙设备，可点击右上角「刷新设备」重新读取
+            </div>
+          ) : (
+            bluetoothDevices.map((dev) => {
+              const cmdId = btDeviceCommandId(dev.address);
+              const cmdEntry = settings.commands[cmdId];
+              const cmdEnabled = cmdEntry?.enabled ?? true;
+              const alias = cmdEntry?.alias ?? "";
+              const hotkey = cmdEntry?.hotkey ?? "";
+              const status = getCommandStatus(
+                settings,
+                modId,
+                cmdId,
+                conflictIds
+              );
+              const isDefault =
+                Boolean(defaultMac) &&
+                normalizeMacCompact(dev.address) === defaultMac;
+              const chips: Array<{
+                label: string;
+                kind?: "src" | "confirm" | "conflict";
+              }> = [];
+              if (isDefault) chips.push({ label: "默认", kind: "src" });
+              chips.push({
+                label: dev.connected ? "已连接" : "未连接",
+                kind: "src",
+              });
+              const subParts = [dev.address];
+              if (
+                typeof dev.battery === "number" &&
+                dev.battery >= 0 &&
+                dev.battery <= 100
+              ) {
+                subParts.push(`电量 ${dev.battery}%`);
+              }
+
+              return (
+                <CommandSettingRow
+                  key={cmdId}
+                  commandId={cmdId}
+                  iconKey={
+                    dev.category === "headset" || dev.category === "audio"
+                      ? "cmd-headset"
+                      : "cmd-bluetooth"
+                  }
+                  title={dev.name}
+                  subtitle={subParts.join(" · ")}
+                  chips={chips}
+                  enabled={cmdEnabled}
+                  status={status}
+                  showAlias
+                  alias={alias}
+                  onCommitAlias={(nextAlias) =>
+                    void onUpsertDynamicCommand(
+                      cmdId,
+                      cmdEnabled,
+                      nextAlias,
+                      hotkey,
+                      "global"
+                    )
+                  }
+                  hotkeyScope="global"
+                  hotkey={hotkey}
+                  isRecording={recordingTarget === cmdId}
+                  onStartRecord={onStartRecord}
+                  onCancelRecord={onCancelRecord}
+                  onCommitHotkey={(accel) =>
+                    onUpsertDynamicCommand(
+                      cmdId,
+                      cmdEnabled,
+                      alias,
+                      accel,
+                      "global"
+                    )
+                  }
+                  onToggleEnabled={() =>
+                    void onUpsertDynamicCommand(
+                      cmdId,
+                      !cmdEnabled,
+                      alias,
+                      hotkey,
+                      "global"
+                    )
+                  }
+                />
+              );
+            })
+          )}
         </div>
       </>
     );
@@ -2017,6 +2336,15 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
             (f) => f.actionId !== "rescan_scripts"
           )
         : mod.manifest.settingsSchema;
+
+    const hasPreferences =
+      modId === "mod-web-search" ||
+      modId === "mod-bluetooth" ||
+      modId === "bridge-arke" ||
+      modId === "mod-calculator" ||
+      modId === "mod-private-vault" ||
+      modId === "mod-clash-rules" ||
+      schemaFields.length > 0;
 
     return (
       <>
@@ -2066,14 +2394,53 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
           </div>
         )}
 
-        <div className="group-label">
-          <span>偏好设置</span>
-        </div>
+        {modId === "mod-system-actions" && renderWindowsSettingsCard()}
+        {modId === "mod-bluetooth" && renderBluetoothDevicesCard()}
 
-        {modId === "mod-web-search" ? (
-          renderWebSearchPreferencesCard()
-        ) : (
-          <div className={`group-card ${!moduleEnabled ? "dimmed" : ""}`}>
+        {hasPreferences && (
+          <>
+            <div className="group-label">
+              <span>偏好设置</span>
+            </div>
+
+            {modId === "mod-web-search" ? (
+              renderWebSearchPreferencesCard()
+            ) : (
+              <div className={`group-card ${!moduleEnabled ? "dimmed" : ""}`}>
+            {modId === "mod-bluetooth" && (
+              <div className="card-row">
+                <div className="row-lead">
+                  <div className="row-text">
+                    <div className="row-title">默认操作设备</div>
+                    <div className="row-sub">
+                      选择后每次输入 bt 该设备会始终排在第 1 位，方便直接回车连接或断开
+                    </div>
+                  </div>
+                </div>
+                <KiteSelect
+                  size="sm"
+                  value={normalizeMacCompact(
+                    typeof config.defaultDeviceAddress === "string"
+                      ? config.defaultDeviceAddress
+                      : ""
+                  )}
+                  ariaLabel="默认操作设备"
+                  style={{ minWidth: 208 }}
+                  options={[
+                    { value: "", label: "不指定（自动排序）" },
+                    ...bluetoothDevices.map((dev) => ({
+                      value: normalizeMacCompact(dev.address),
+                      label: dev.connected ? `${dev.name}（已连接）` : dev.name,
+                    })),
+                  ]}
+                  onChange={(val) =>
+                    void onUpdateModuleConfig("mod-bluetooth", {
+                      defaultDeviceAddress: val,
+                    })
+                  }
+                />
+              </div>
+            )}
             {modId === "bridge-arke" && (
               <div className="card-row">
                 <div className="row-lead">
@@ -2233,7 +2600,9 @@ export const ModuleDetailPage: React.FC<ModuleDetailPageProps> = ({
                 </div>
               </>
             )}
-          </div>
+              </div>
+            )}
+          </>
         )}
       </>
     );

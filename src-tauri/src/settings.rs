@@ -48,8 +48,21 @@ fn default_theme_mode() -> String {
     "system".into()
 }
 
+fn default_glass_preset() -> String {
+    "native".into()
+}
+
 fn default_true() -> bool {
     true
+}
+
+pub fn normalize_glass_preset(value: &str) -> &'static str {
+    match value {
+        "crystal" => "crystal",
+        "frosted" => "frosted",
+        "solid" => "solid",
+        _ => "native",
+    }
 }
 
 fn default_dashboard_quick_modules() -> Vec<String> {
@@ -149,6 +162,16 @@ pub struct CoreAppearanceSettings {
     pub glass_opacity: f64,
     pub accent_color: String,
     pub show_memory_in_footer: bool,
+    #[serde(default = "default_glass_preset")]
+    pub glass_preset: String, // "crystal" | "native" | "frosted" | "solid"
+    #[serde(default = "default_true")]
+    pub specular_rim: bool,
+    #[serde(default = "default_true")]
+    pub keyboard_fx: bool,
+    #[serde(default = "default_true")]
+    pub contrast_guard: bool,
+    #[serde(default = "default_true")]
+    pub optical_icon_balance: bool,
 }
 
 impl Default for CoreAppearanceSettings {
@@ -159,6 +182,11 @@ impl Default for CoreAppearanceSettings {
             glass_opacity: 0.34,
             accent_color: "#38bdf8".into(),
             show_memory_in_footer: true,
+            glass_preset: default_glass_preset(),
+            specular_rim: true,
+            keyboard_fx: true,
+            contrast_guard: true,
+            optical_icon_balance: true,
         }
     }
 }
@@ -332,6 +360,9 @@ pub fn command_label(command_id: &str) -> &'static str {
         "mod-system-actions.trash" => "清空回收站",
         "mod-system-actions.mute" => "系统静音切换",
         "mod-system-actions.logs" => "打开日志目录",
+        "mod-system-actions.settings_open" => "浏览全部系统设置页",
+        "mod-bluetooth.list" => "蓝牙设备快速切换",
+        "mod-recent-files.open" => "最近文件快速检索",
         "mod-private-vault.open" => "私密保险库 · 工作台",
         "mod-private-vault.unlock" => "私密保险库 · 解锁",
         "mod-private-vault.lock" => "私密保险库 · 锁定",
@@ -364,6 +395,8 @@ pub fn command_label(command_id: &str) -> &'static str {
         "bridge-mi-hyperconnect.toggle" => "启停小米互联后台服务",
         "bridge-mi-hyperconnect.receive_dir" => "打开小米互联接收目录",
         "bridge-mi-hyperconnect.settings" => "打开小米互联设置",
+        id if id.starts_with("mod-system-actions.winset_") => "Windows 系统设置",
+        id if id.starts_with("mod-bluetooth.dev_") => "蓝牙设备快速切换",
         id if id.starts_with("mod-app-launcher.") => "应用快捷启动",
         id if id.starts_with("mod-web-search.") => "自定义搜索引擎",
         id if id.starts_with("mod-run.") => "终端预设命令",
@@ -380,6 +413,12 @@ pub fn is_dynamic_command_id(command_id: &str) -> bool {
             .is_some_and(|s| !s.is_empty())
         || command_id
             .strip_prefix("mod-run.preset_")
+            .is_some_and(|s| !s.is_empty())
+        || command_id
+            .strip_prefix("mod-system-actions.winset_")
+            .is_some_and(|s| !s.is_empty())
+        || command_id
+            .strip_prefix("mod-bluetooth.dev_")
             .is_some_and(|s| !s.is_empty())
 }
 
@@ -505,6 +544,22 @@ pub fn default_modules() -> BTreeMap<String, ModuleSettingsEntry> {
         },
     );
     m.insert(
+        "mod-bluetooth".into(),
+        ModuleSettingsEntry {
+            enabled: true,
+            config: json!({
+                "defaultDeviceAddress": ""
+            }),
+        },
+    );
+    m.insert(
+        "mod-recent-files".into(),
+        ModuleSettingsEntry {
+            enabled: true,
+            config: json!({}),
+        },
+    );
+    m.insert(
         "mod-private-vault".into(),
         ModuleSettingsEntry {
             enabled: true,
@@ -598,6 +653,9 @@ pub fn default_commands() -> BTreeMap<String, CommandSettingsEntry> {
         ("mod-system-actions.trash", Some("trash"), "", "global"),
         ("mod-system-actions.mute", Some("mute"), "", "global"),
         ("mod-system-actions.logs", Some("logs"), "", "global"),
+        ("mod-system-actions.settings_open", None, "", "global"),
+        ("mod-bluetooth.list", Some("bt"), "", "global"),
+        ("mod-recent-files.open", None, "", "global"),
         ("mod-private-vault.open", Some("pv"), "", "global"),
         ("mod-private-vault.unlock", Some("unlock"), "", "global"),
         ("mod-private-vault.lock", Some("pvlock"), "", "global"),
@@ -744,9 +802,15 @@ pub fn sanitize_and_merge_defaults(settings: &mut AppSettings) -> bool {
         changed = true;
     }
 
-    let clamped_opacity = settings.core.appearance.glass_opacity.clamp(0.20, 0.65);
+    let clamped_opacity = settings.core.appearance.glass_opacity.clamp(0.18, 0.68);
     if (clamped_opacity - settings.core.appearance.glass_opacity).abs() > f64::EPSILON {
         settings.core.appearance.glass_opacity = clamped_opacity;
+        changed = true;
+    }
+
+    let norm_preset = normalize_glass_preset(&settings.core.appearance.glass_preset);
+    if settings.core.appearance.glass_preset != norm_preset {
+        settings.core.appearance.glass_preset = norm_preset.into();
         changed = true;
     }
 
@@ -903,6 +967,27 @@ pub fn sanitize_and_merge_defaults(settings: &mut AppSettings) -> bool {
             }
         }
         settings.commands.insert(cmd_id, def_cmd);
+        changed = true;
+    }
+
+    // Migrate legacy standalone mod-windows-settings into mod-system-actions
+    if let Some(legacy_open) = settings.commands.remove("mod-windows-settings.open") {
+        let should_copy = settings
+            .commands
+            .get("mod-system-actions.settings_open")
+            .map(|cur| {
+                cur.alias.as_deref().unwrap_or("").is_empty() && cur.hotkey.is_empty()
+            })
+            .unwrap_or(true);
+        if should_copy {
+            settings.commands.insert(
+                "mod-system-actions.settings_open".into(),
+                legacy_open,
+            );
+        }
+        changed = true;
+    }
+    if settings.modules.remove("mod-windows-settings").is_some() {
         changed = true;
     }
 
@@ -1653,11 +1738,11 @@ mod tests {
     }
 
     #[test]
-    fn default_schema_has_14_modules_and_43_commands() {
+    fn default_schema_has_16_modules_and_46_commands() {
         let s = default_settings();
         assert_eq!(s.version, 2);
-        assert_eq!(s.modules.len(), 14);
-        assert_eq!(s.commands.len(), 43);
+        assert_eq!(s.modules.len(), 16);
+        assert_eq!(s.commands.len(), 46);
         assert_eq!(s.core.general.toggle_hotkey, "Alt+Space");
         assert_eq!(
             s.core.general.keep_query_modules,
@@ -1665,9 +1750,61 @@ mod tests {
         );
         assert_eq!(s.core.appearance.material, "acrylic");
         assert!((s.core.appearance.glass_opacity - 0.34).abs() < f64::EPSILON);
+        assert_eq!(s.core.appearance.glass_preset, "native");
+        assert!(s.core.appearance.specular_rim);
+        assert!(s.core.appearance.keyboard_fx);
+        assert!(s.core.appearance.contrast_guard);
+        assert!(s.core.appearance.optical_icon_balance);
         assert_eq!(command_module_id("mod-web-search.google"), "mod-web-search");
         assert_eq!(command_module_id("bridge-argus.overview"), "bridge-argus");
         assert_eq!(command_module_id("mod-run.preset_flushdns"), "mod-run");
+        assert_eq!(command_module_id("mod-bluetooth.list"), "mod-bluetooth");
+        assert!(is_dynamic_command_id("mod-system-actions.winset_display"));
+    }
+
+    #[test]
+    fn old_settings_without_new_appearance_fields_deserialize_cleanly() {
+        let raw = r##"{
+            "version": 2,
+            "core": {
+                "appearance": {
+                    "themeMode": "dark",
+                    "material": "acrylic",
+                    "glassOpacity": 0.34,
+                    "accentColor": "#38bdf8",
+                    "showMemoryInFooter": true
+                }
+            },
+            "modules": {
+                "mod-windows-settings": { "enabled": true, "config": {} }
+            },
+            "commands": {
+                "mod-windows-settings.open": {
+                    "enabled": true,
+                    "alias": "cfg",
+                    "hotkey": "Alt+S",
+                    "scope": "global"
+                }
+            }
+        }"##;
+        let mut parsed: AppSettings = serde_json::from_str(raw).expect("parse legacy settings");
+        let changed = sanitize_and_merge_defaults(&mut parsed);
+        assert!(changed);
+        assert_eq!(parsed.core.appearance.glass_preset, "native");
+        assert!(parsed.core.appearance.specular_rim);
+        assert!(parsed.core.appearance.keyboard_fx);
+        assert!(parsed.core.appearance.contrast_guard);
+        assert!(parsed.core.appearance.optical_icon_balance);
+        assert!(!parsed.modules.contains_key("mod-windows-settings"));
+        assert!(!parsed.commands.contains_key("mod-windows-settings.open"));
+        let migrated = parsed
+            .commands
+            .get("mod-system-actions.settings_open")
+            .expect("migrated settings_open command");
+        assert_eq!(migrated.alias.as_deref(), Some("cfg"));
+        assert_eq!(migrated.hotkey, "Alt+S");
+        assert!(parsed.modules.contains_key("mod-bluetooth"));
+        assert!(parsed.modules.contains_key("mod-recent-files"));
     }
 
     #[test]
@@ -1730,8 +1867,8 @@ mod tests {
         let dir = temp_dir("corrupt");
         fs::write(dir.join("settings.json"), "{broken json").unwrap();
         let loaded = load_settings_from_dir(&dir);
-        assert_eq!(loaded.modules.len(), 14);
-        assert_eq!(loaded.commands.len(), 43);
+        assert_eq!(loaded.modules.len(), 16);
+        assert_eq!(loaded.commands.len(), 46);
         assert!(dir.join("settings.json.corrupt").exists());
 
         // Partial settings missing modules/commands get merged on load
@@ -2053,5 +2190,20 @@ mod tests {
         s.core.general.default_input_method = "off".into();
         assert!(!sanitize_and_merge_defaults(&mut s));
         assert_eq!(s.core.general.default_input_method, "off");
+    }
+
+    #[test]
+    fn recognizes_dynamic_bluetooth_device_command_ids() {
+        assert!(is_dynamic_command_id("mod-bluetooth.dev_0434c34ee2d2"));
+        assert!(!is_dynamic_command_id("mod-bluetooth.dev_"));
+        assert_eq!(
+            command_label("mod-bluetooth.dev_0434c34ee2d2"),
+            "蓝牙设备快速切换"
+        );
+        let s = default_settings();
+        assert_eq!(
+            s.modules["mod-bluetooth"].config["defaultDeviceAddress"],
+            json!("")
+        );
     }
 }

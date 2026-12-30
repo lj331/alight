@@ -1,7 +1,9 @@
 import type { LauncherModule } from "../core/types";
 import { appLauncherModule } from "./app-launcher";
+import { bluetoothModule } from "./bluetooth";
 import { calculatorModule } from "./calculator";
 import { quickToolsModule } from "./quick-tools";
+import { recentFilesModule } from "./recent-files";
 import { runModule } from "./run";
 import { scriptCommandsModule } from "./script-commands";
 import { systemActionsModule } from "./system-actions";
@@ -23,7 +25,9 @@ import { tools3000BridgeModule } from "./bridges/tools3000";
 export const ALL_MODULES: LauncherModule[] = [
   calculatorModule,
   quickToolsModule,
+  bluetoothModule,
   appLauncherModule,
+  recentFilesModule,
   webSearchModule,
   runModule,
   systemActionsModule,
@@ -40,7 +44,9 @@ export const ALL_MODULES: LauncherModule[] = [
 export {
   calculatorModule,
   quickToolsModule,
+  bluetoothModule,
   appLauncherModule,
+  recentFilesModule,
   webSearchModule,
   runModule,
   systemActionsModule,
