@@ -216,6 +216,7 @@ export interface TailremoteStatusPayload {
   isRelayed: boolean;
   relayRegions: string[];
   peers: TailremotePeer[];
+  recentPeers?: TailremotePeer[];
   hints: string[];
   actions: string[];
   error: string | null;
@@ -379,6 +380,7 @@ export interface ResultRowModel {
   primaryActionLabel?: string;
   secondaryActionLabel?: string;
   shiftActionLabel?: string;
+  preferShiftHint?: boolean;
   adminActionLabel?: string;
   onPrimaryAction: () => void | Promise<void>;
   onSecondaryAction?: () => void | Promise<void>;

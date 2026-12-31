@@ -1939,6 +1939,8 @@ pub struct TailremoteStatusPayload {
     pub is_relayed: bool,
     pub relay_regions: Vec<String>,
     pub peers: Vec<TailremotePeer>,
+    #[serde(default)]
+    pub recent_peers: Vec<TailremotePeer>,
     pub hints: Vec<String>,
     pub actions: Vec<String>,
     pub error: Option<String>,
@@ -1960,6 +1962,7 @@ impl TailremoteStatusPayload {
             is_relayed: false,
             relay_regions: Vec::new(),
             peers: Vec::new(),
+            recent_peers: Vec::new(),
             hints: Vec::new(),
             actions: Vec::new(),
             error: Some("未检测到 TailRemote 程序".into()),
@@ -1981,6 +1984,7 @@ impl TailremoteStatusPayload {
             is_relayed: false,
             relay_regions: Vec::new(),
             peers: Vec::new(),
+            recent_peers: Vec::new(),
             hints: Vec::new(),
             actions: Vec::new(),
             error: None,
@@ -2116,7 +2120,12 @@ pub fn parse_tailremote_status_output(
             section = "actions";
             continue;
         }
-        if trimmed.starts_with("Help:") || trimmed.starts_with("LastError:") {
+        if trimmed.starts_with("Help:")
+            || trimmed.starts_with("LastError:")
+            || trimmed.starts_with("Displays:")
+            || trimmed.starts_with("TailVision:")
+            || trimmed.starts_with("Host:")
+        {
             section = "";
             continue;
         }
@@ -2229,7 +2238,9 @@ pub fn tailremote_quick_status(app: &AppHandle, full: bool) -> TailremoteStatusP
     let running = port_open || is_process_running_by_name("TailRemote.exe");
     if !running {
         invalidate_tailremote_cache();
-        return TailremoteStatusPayload::installed_stopped();
+        let mut stopped = TailremoteStatusPayload::installed_stopped();
+        stopped.recent_peers = crate::tailremote_viewer::list_offline_recent_peers(app, &[]);
+        return stopped;
     }
 
     if !full {
@@ -2268,11 +2279,14 @@ pub fn tailremote_quick_status(app: &AppHandle, full: bool) -> TailremoteStatusP
         if let Some(mut cached) = snapshot {
             cached.installed = true;
             cached.running = true;
+            cached.recent_peers =
+                crate::tailremote_viewer::list_offline_recent_peers(app, &cached.peers);
             return cached;
         }
         let mut fast = TailremoteStatusPayload::installed_stopped();
         fast.running = true;
         fast.ready = true;
+        fast.recent_peers = crate::tailremote_viewer::list_offline_recent_peers(app, &[]);
         return fast;
     }
 
@@ -2283,14 +2297,22 @@ pub fn tailremote_quick_status(app: &AppHandle, full: bool) -> TailremoteStatusP
             .unwrap_or_else(|e| e.into_inner());
         if let (Some(cached), Some(at)) = (&guard.payload, guard.fetched_at) {
             if at.elapsed() < Duration::from_secs(20) {
-                return cached.clone();
+                let mut res = cached.clone();
+                res.recent_peers =
+                    crate::tailremote_viewer::list_offline_recent_peers(app, &res.peers);
+                return res;
             }
         }
     }
 
     match run_with_timeout(&exe, &["status"], None, Duration::from_secs(8)) {
         Ok(res) => {
-            let parsed = parse_tailremote_status_output(&res.stdout, &res.stderr, res.ok);
+            let mut parsed = parse_tailremote_status_output(&res.stdout, &res.stderr, res.ok);
+            for peer in &parsed.peers {
+                crate::tailremote_viewer::record_recent_peer(app, &peer.name, &peer.meta, &peer.url);
+            }
+            parsed.recent_peers =
+                crate::tailremote_viewer::list_offline_recent_peers(app, &parsed.peers);
             let mut guard = tailremote_status_cache()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -2302,6 +2324,7 @@ pub fn tailremote_quick_status(app: &AppHandle, full: bool) -> TailremoteStatusP
         Err(err) => {
             let mut p = TailremoteStatusPayload::installed_stopped();
             p.running = running;
+            p.recent_peers = crate::tailremote_viewer::list_offline_recent_peers(app, &[]);
             p.error = Some(err);
             p
         }

@@ -1,3 +1,4 @@
+mod backdrop_luma;
 mod backup;
 mod bluetooth;
 mod bridges;
@@ -10,6 +11,9 @@ mod recent_files;
 mod scanner;
 mod settings;
 mod stats;
+mod tailremote_hook;
+mod tailremote_pill;
+mod tailremote_viewer;
 mod tray;
 mod updater;
 mod usage;
@@ -253,6 +257,11 @@ fn set_launch_at_startup(
 }
 
 #[tauri::command]
+fn confirm_main_backdrop_painted(app: AppHandle, show_gen: u64) {
+    window::confirm_main_backdrop_painted(&app, show_gen);
+}
+
+#[tauri::command]
 fn update_core_appearance(
     app: AppHandle,
     appearance: CoreAppearanceSettings,
@@ -296,6 +305,11 @@ fn update_core_appearance(
     };
 
     window::apply_theme_to_all_windows(&app, &mat, opacity, &theme_mode);
+    if let Some(ws) = app.try_state::<WindowState>() {
+        ws.contrast_guard
+            .store(appearance.contrast_guard, Ordering::SeqCst);
+    }
+    window::refresh_backdrop_luma_if_visible(&app);
     settings::save_settings(&app, &next)?;
     if let Ok(mut guard) = settings_state.settings.write() {
         *guard = next.clone();
@@ -572,6 +586,14 @@ fn update_module_config(
         if prev_dirs != next_dirs {
             spawn_apps_rescan(&app, next_dirs, false);
         }
+    } else if module_id == "bridge-tailremote" {
+        let mode = next
+            .modules
+            .get("bridge-tailremote")
+            .and_then(|m| m.config.get("viewerEscapeKey"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("double_rctrl");
+        tailremote_hook::set_escape_key_mode(mode);
     }
     let conflicts = hotkey_mgr.get_conflict_ids();
     broadcast_settings_updated(&app, &next, &conflicts);
@@ -1373,6 +1395,68 @@ fn open_tailremote_ui(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_tailremote_viewer(
+    app: AppHandle,
+    name: String,
+    url: String,
+    meta: Option<String>,
+    prefer_offline_check: Option<bool>,
+) -> Result<(), String> {
+    let meta_str = meta.unwrap_or_default();
+    let check_offline = prefer_offline_check.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        tailremote_viewer::open_viewer(&app, &name, &url, &meta_str, check_offline)
+    })
+    .await
+    .map_err(|e| format!("打开内置远控窗口任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn tailremote_viewer_command(
+    app: AppHandle,
+    device_id: String,
+    action: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tailremote_viewer::execute_viewer_command(&app, &device_id, &action)
+    })
+    .await
+    .map_err(|e| format!("执行远控窗口操作异常：{e}"))?
+}
+
+#[tauri::command]
+fn tailremote_viewer_get_offline_info(
+    app: AppHandle,
+    device_id: String,
+) -> Option<tailremote_viewer::OfflineInfoPayload> {
+    tailremote_viewer::get_offline_info(&app, &device_id)
+}
+
+#[tauri::command]
+fn tailremote_viewer_start_wake(app: AppHandle, device_id: String) -> Result<(), String> {
+    tailremote_viewer::start_wake_and_connect(&app, &device_id)
+}
+
+#[tauri::command]
+fn tailremote_viewer_cancel_wake(app: AppHandle, device_id: String) {
+    tailremote_viewer::cancel_wake(&app, &device_id);
+}
+
+#[tauri::command]
+async fn tailremote_viewer_retry_connect(app: AppHandle, device_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tailremote_viewer::retry_offline_connect(&app, &device_id)
+    })
+    .await
+    .map_err(|e| format!("重试连接任务异常：{e}"))?
+}
+
+#[tauri::command]
+fn tailremote_viewer_close_offline(app: AppHandle, device_id: String) {
+    tailremote_viewer::close_offline_window(&app, &device_id);
+}
+
+#[tauri::command]
 async fn mi_hyperconnect_quick_status(
     app: AppHandle,
 ) -> Result<MiHyperconnectQuickStatus, String> {
@@ -1770,6 +1854,7 @@ pub fn run() {
         .manage(RecentFilesState::default())
         .manage(ShellStreamState::default())
         .manage(Tools3000SearchState::default())
+        .manage(tailremote_viewer::TailremoteViewerState::default())
         .manage(UpdaterState::default())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1807,10 +1892,19 @@ pub fn run() {
             let initial_default_ime = initial_settings.core.general.default_input_method.clone();
             let initial_material = initial_settings.core.appearance.material.clone();
             let initial_opacity = initial_settings.core.appearance.glass_opacity;
+            let initial_contrast_guard = initial_settings.core.appearance.contrast_guard;
             let initial_monitor_mode = initial_settings.core.general.multi_monitor_mode.clone();
             let initial_hide_on_blur = initial_settings.core.general.hide_on_blur;
             let initial_idle_mode = initial_settings.core.general.idle_memory_mode.clone();
             let initial_idle_destroy_min = initial_settings.core.general.idle_destroy_minutes;
+            let initial_tr_escape = initial_settings
+                .modules
+                .get("bridge-tailremote")
+                .and_then(|m| m.config.get("viewerEscapeKey"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("double_rctrl")
+                .to_string();
+            tailremote_hook::set_escape_key_mode(&initial_tr_escape);
 
             app.manage(SettingsState {
                 settings: RwLock::new(initial_settings),
@@ -1852,6 +1946,14 @@ pub fn run() {
                 frontend_blur_suppress: AtomicBool::new(false),
                 appearance_preview_active: AtomicBool::new(false),
                 preview_dock_side: std::sync::atomic::AtomicI8::new(1),
+                contrast_guard: AtomicBool::new(initial_contrast_guard),
+                backdrop_luma_grid: Mutex::new(None),
+                backdrop_luma_gen: AtomicU64::new(0),
+                backdrop_luma_last_emit: Mutex::new(None),
+                backdrop_luma_last: Mutex::new(None),
+                main_uncloaked_gen: AtomicU64::new(0),
+                main_ready: AtomicBool::new(false),
+                main_paint_sync_started: Mutex::new(None),
             });
 
             let applied_material = window::configure_main_window(
@@ -1933,6 +2035,7 @@ pub fn run() {
             get_hotkey_conflicts,
             update_core_general,
             set_launch_at_startup,
+            confirm_main_backdrop_painted,
             update_core_appearance,
             update_core_backup,
             detect_sync_folders,
@@ -2017,6 +2120,13 @@ pub fn run() {
             tailremote_quick_status,
             tailremote_action,
             open_tailremote_ui,
+            open_tailremote_viewer,
+            tailremote_viewer_command,
+            tailremote_viewer_get_offline_info,
+            tailremote_viewer_start_wake,
+            tailremote_viewer_cancel_wake,
+            tailremote_viewer_retry_connect,
+            tailremote_viewer_close_offline,
             mi_hyperconnect_quick_status,
             mi_hyperconnect_status,
             mi_hyperconnect_toggle_daemon,

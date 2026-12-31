@@ -240,6 +240,9 @@ describe("bridge-tailremote & bridge-mi-hyperconnect", () => {
       peers: [
         { name: "HomeMac", meta: "macos, online, direct 8ms", url: "https://homemac.ts.net:7443" },
       ],
+      recentPeers: [
+        { name: "SleepPC", meta: "windows, last seen", url: "https://sleeppc.ts.net:7443" },
+      ],
       hints: [],
       actions: [],
       error: null,
@@ -277,9 +280,40 @@ describe("bridge-tailremote & bridge-mi-hyperconnect", () => {
     expect(warmTrItems[0].title).toContain("HomeMac");
     expect(warmTrItems[0].children?.some((r) => r.id === "tailremote:relay-warn")).toBe(true);
 
-    // Standalone connect alias trc lists online peers directly
+    // Standalone connect alias trc lists online & cached offline peers with Enter/Shift+Enter/Ctrl+Enter split
     const trcSync = runSyncPipeline("trc", registry, settings, runtime);
-    expect(trcSync.items.some((r) => r.title.includes("HomeMac"))).toBe(true);
+    const homeRow = trcSync.items.find((r) => r.title.includes("HomeMac"));
+    const sleepRow = trcSync.items.find((r) => r.title.includes("SleepPC"));
+    expect(homeRow).toBeDefined();
+    expect(homeRow?.primaryActionLabel).toBe("内置远控");
+    expect(homeRow?.shiftActionLabel).toBe("浏览器打开");
+    expect(homeRow?.preferShiftHint).toBe(true);
+    expect(homeRow?.secondaryActionLabel).toBe("复制链接");
+    expect(sleepRow).toBeDefined();
+    expect(sleepRow?.tagText).toBe("离线");
+    expect(sleepRow?.primaryActionLabel).toBe("唤醒连接");
+
+    invokeNative.mockClear();
+    await homeRow?.onPrimaryAction();
+    expect(invokeNative).toHaveBeenCalledWith("open_tailremote_viewer", {
+      name: "HomeMac",
+      url: "https://homemac.ts.net:7443",
+      meta: "macos, online, direct 8ms",
+      preferOfflineCheck: false,
+    });
+    invokeNative.mockClear();
+    await homeRow?.onShiftAction?.();
+    expect(invokeNative).toHaveBeenCalledWith("open_url", {
+      url: "https://homemac.ts.net:7443",
+    });
+    invokeNative.mockClear();
+    await sleepRow?.onPrimaryAction();
+    expect(invokeNative).toHaveBeenCalledWith("open_tailremote_viewer", {
+      name: "SleepPC",
+      url: "https://sleeppc.ts.net:7443",
+      meta: "windows, last seen",
+      preferOfflineCheck: true,
+    });
 
     // Cache invalidation re-enables async refresh
     clearTailremoteStatusCache();

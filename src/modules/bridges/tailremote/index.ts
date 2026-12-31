@@ -100,7 +100,7 @@ function buildPeerRows(
       )
     : status.peers;
 
-  return filteredPeers.map((peer, idx) => ({
+  const onlineRows: ResultRowModel[] = filteredPeers.map((peer, idx) => ({
     id: `tailremote:peer:${peer.url}:${idx}`,
     moduleId: "bridge-tailremote",
     commandId: "bridge-tailremote.connect",
@@ -111,9 +111,25 @@ function buildPeerRows(
     iconDataUrl,
     tagText: status.isRelayed ? "中继" : "设备",
     badgeColor: status.isRelayed ? "#f59e0b" : "#22c55e",
-    primaryActionLabel: "连接",
+    primaryActionLabel: "内置远控",
+    shiftActionLabel: "浏览器打开",
+    preferShiftHint: true,
     secondaryActionLabel: "复制链接",
     onPrimaryAction: async () => {
+      await ctx.hideLauncher();
+      try {
+        await ctx.invokeNative("open_tailremote_viewer", {
+          name: peer.name,
+          url: peer.url,
+          meta: peer.meta,
+          preferOfflineCheck: false,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.showHud(`打开内置远控窗口失败：${msg}`, "warn");
+      }
+    },
+    onShiftAction: async () => {
       await ctx.hideLauncher();
       try {
         await ctx.invokeNative("open_url", { url: peer.url });
@@ -126,6 +142,61 @@ function buildPeerRows(
       await ctx.copyAndHide(peer.url, `已复制 ${peer.name} 远控链接`);
     },
   }));
+
+  const recentPeers = status.recentPeers ?? [];
+  const filteredRecent = kw
+    ? recentPeers.filter(
+        (p) =>
+          p.name.toLowerCase().includes(kw) ||
+          p.meta.toLowerCase().includes(kw) ||
+          p.url.toLowerCase().includes(kw)
+      )
+    : recentPeers;
+
+  const offlineRows: ResultRowModel[] = filteredRecent.map((peer, idx) => ({
+    id: `tailremote:recent-peer:${peer.url}:${idx}`,
+    moduleId: "bridge-tailremote",
+    commandId: "bridge-tailremote.connect",
+    title: `连接 / 唤醒 ${peer.name}`,
+    subtitle: peer.meta ? `${peer.meta} · ${peer.url}` : peer.url,
+    score: 1240 - idx,
+    icon: "bridge-tailremote",
+    iconDataUrl,
+    tagText: "离线",
+    badgeColor: "#64748b",
+    primaryActionLabel: "唤醒连接",
+    shiftActionLabel: "浏览器打开",
+    preferShiftHint: true,
+    secondaryActionLabel: "复制链接",
+    onPrimaryAction: async () => {
+      await ctx.hideLauncher();
+      try {
+        await ctx.invokeNative("open_tailremote_viewer", {
+          name: peer.name,
+          url: peer.url,
+          meta: peer.meta,
+          preferOfflineCheck: true,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.showHud(`打开远控窗口失败：${msg}`, "warn");
+      }
+    },
+    onShiftAction: async () => {
+      await ctx.hideLauncher();
+      try {
+        await ctx.invokeNative("open_url", { url: peer.url });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.showHud(`打开远程链接失败：${msg}`, "warn");
+      }
+    },
+    onSecondaryAction: async () => {
+      await ctx.copyAndHide(peer.url, `已复制 ${peer.name} 远控链接`);
+    },
+  }));
+
+  return [...onlineRows, ...offlineRows];
 }
 
 function buildStatusRows(
@@ -376,7 +447,20 @@ export const tailremoteBridgeModule: LauncherModule = {
         defaultHotkey: "",
       },
     ],
-    settingsSchema: [createBridgeBinaryPathField("TailRemote")],
+    settingsSchema: [
+      createBridgeBinaryPathField("TailRemote"),
+      {
+        key: "viewerEscapeKey",
+        label: "远控窗口逃生快捷键",
+        description: "在内置远控窗口捕获系统快捷键期间，快速连按两次即可将键盘控制权交回本机",
+        type: "select",
+        defaultValue: "double_rctrl",
+        options: [
+          { label: "双击右 Ctrl（默认）", value: "double_rctrl" },
+          { label: "双击右 Alt", value: "double_ralt" },
+        ],
+      },
+    ],
   },
 
   queryItemsSync(query, ctx) {

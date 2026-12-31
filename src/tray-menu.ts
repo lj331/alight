@@ -57,7 +57,7 @@ if (root) {
       <div class="tray-sep" role="separator"></div>
       <div class="tray-info" aria-disabled="true">
         <span class="tray-item-icon">${ICONS.version}</span>
-        <span class="tray-item-label" id="tray-version-text">版本：0.2.3</span>
+        <span class="tray-item-label" id="tray-version-text">版本：0.2.4</span>
       </div>
       <div class="tray-info" aria-disabled="true">
         <span class="tray-item-icon">${ICONS.memory}</span>

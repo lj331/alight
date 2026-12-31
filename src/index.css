@@ -2933,14 +2933,18 @@ html[data-theme="light"] .launcher[data-rim="on"]:not(.is-solid) {
     inset 0 -1px 0 rgba(15, 23, 42, 0.06);
 }
 
-/* Bright-background adaptive contrast guard (gentle readability boost without killing preset distinction) */
+/* Bright-background adaptive contrast protection (per-zone dynamic behind-window sampling) */
 html:not([data-theme="light"]) .launcher[data-preset="crystal"]:not(.is-solid):not(.is-mica) {
-  background: rgba(10, 16, 28, var(--glass-alpha, 0.20));
+  background-color: rgba(10, 16, 28, var(--glass-alpha, 0.20));
 }
 
 html:not([data-theme="light"]) .launcher[data-preset="crystal"][data-contrast-guard="on"]:not(.is-solid):not(.is-mica) {
-  background: rgba(10, 16, 28, calc(var(--glass-alpha, 0.20) + 0.05));
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  background-color: rgba(
+    10,
+    16,
+    28,
+    min(0.70, calc(var(--glass-alpha, 0.20) + 0.46 * var(--bg-guard-body, 0) + 0.08 * var(--bg-guard-text, 0)))
+  );
 }
 
 html:not([data-theme="light"]) .launcher[data-preset="frosted"]:not(.is-solid):not(.is-mica) {
@@ -2951,14 +2955,69 @@ html:not([data-theme="light"]) .launcher[data-preset="frosted"]:not(.is-solid):n
   );
 }
 
-html:not([data-theme="light"]) .launcher[data-contrast-guard="on"]:not(.is-solid):not(.is-mica):not([data-preset="crystal"]):not([data-preset="frosted"]) {
-  background: linear-gradient(
-    180deg,
-    rgba(11, 16, 28, min(0.62, calc(var(--glass-alpha, 0.34) + 0.08))) 0%,
-    rgba(10, 14, 24, min(0.68, calc(var(--glass-alpha, 0.34) + 0.12))) 100%
+html:not([data-theme="light"]) .launcher[data-preset="frosted"][data-contrast-guard="on"]:not(.is-solid):not(.is-mica) {
+  background-image: none;
+  background-color: rgba(
+    16,
+    21,
+    33,
+    min(0.84, calc(var(--glass-alpha, 0.56) + 0.10 + 0.16 * var(--bg-guard-body, 0)))
   );
-  --text-secondary: #b4c0d0;
-  --text-muted: #8a97ab;
+}
+
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"]:not(.is-solid):not(.is-mica):not([data-preset="crystal"]):not([data-preset="frosted"]) {
+  background-color: rgba(
+    11,
+    16,
+    28,
+    min(0.74, calc(var(--glass-alpha, 0.34) + 0.38 * var(--bg-guard-body, 0) + 0.06 * var(--bg-guard-text, 0)))
+  );
+}
+
+/* Per-zone reinforcement for mixed bright top/bottom + dark center backdrops */
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"]:not(.is-solid):not(.is-mica) .search-bar {
+  background-color: rgba(10, 14, 24, min(0.68, var(--bg-guard-search-extra, 0)));
+}
+
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"]:not(.is-solid):not(.is-mica) .footer-bar {
+  background-color: rgba(10, 13, 19, min(0.76, calc(0.28 + var(--bg-guard-footer-extra, 0))));
+}
+
+/* Lift text contrast across ALL dark acrylic presets (including crystal & frosted) over bright backdrops */
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"][data-backdrop-bright="on"]:not(.is-solid):not(.is-mica) {
+  --text-primary: #f8fafc;
+  --text-secondary: color-mix(in srgb, #dce5f2 calc(var(--bg-guard-text, 0) * 100%), #a2adbd);
+  --text-muted: color-mix(in srgb, #c3d0e2 calc(var(--bg-guard-text, 0) * 100%), #7b8698);
+  --border-inner: rgba(255, 255, 255, calc(0.085 + 0.06 * var(--bg-guard-text, 0)));
+  text-shadow: 0 1px 2px rgba(0, 0, 0, calc(0.36 * var(--bg-guard-text, 0)));
+}
+
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"][data-backdrop-bright="on"]:not(.is-solid):not(.is-mica) .keycap,
+html:not([data-theme="light"]) .launcher[data-contrast-guard="on"][data-backdrop-bright="on"]:not(.is-solid):not(.is-mica) .hotkey-trigger {
+  background: rgba(10, 14, 24, 0.34);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Smooth drag adaptation while keeping show instant (no fade-in on hidden -> shown) */
+.launcher:not(.is-hidden),
+.launcher:not(.is-hidden) .search-bar,
+.launcher:not(.is-hidden) .footer-bar {
+  transition: background-color 140ms ease;
+}
+
+.launcher:not(.is-hidden) .launcher-glass-sheen {
+  transition: opacity 140ms ease;
+}
+
+.launcher.is-hidden,
+.launcher.is-hidden .search-bar,
+.launcher.is-hidden .footer-bar,
+.launcher.is-hidden .launcher-glass-sheen,
+.launcher[data-luma-snap="on"],
+.launcher[data-luma-snap="on"] .search-bar,
+.launcher[data-luma-snap="on"] .footer-bar,
+.launcher[data-luma-snap="on"] .launcher-glass-sheen {
+  transition: none !important;
 }
 
 /* Diagonal glass sheen */
@@ -2990,6 +3049,11 @@ html[data-theme="light"] .launcher-glass-sheen {
 
 .launcher[data-rim="on"]:not(.is-solid) .launcher-glass-sheen {
   opacity: 1;
+}
+
+/* Attenuate white top-left sheen glare over bright backdrops so placeholder & search bar stay crisp */
+html:not([data-theme="light"]) .launcher[data-rim="on"][data-contrast-guard="on"]:not(.is-solid):not(.is-mica) .launcher-glass-sheen {
+  opacity: calc(1 - 0.72 * var(--bg-guard-top, 0));
 }
 
 /* Non-uniform specular beveled edge */
@@ -3317,6 +3381,10 @@ html[data-theme="light"] .launcher[data-rim="on"]:not(.is-solid) .output-module 
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .launcher,
+  .launcher .search-bar,
+  .launcher .footer-bar,
+  .launcher .launcher-glass-sheen,
   .result-focus-pill,
   .search-icon,
   .launcher-kbd-rim-aura,

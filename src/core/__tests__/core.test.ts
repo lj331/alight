@@ -1221,11 +1221,11 @@ describe("clash-rules helpers & quick routing", () => {
 });
 
 describe("versioning & changelog", () => {
-  it("updates APP_VERSION to 0.2.3 with categorized plain-Chinese changelog entries", () => {
-    expect(APP_VERSION).toBe("0.2.3");
+  it("updates APP_VERSION to 0.2.4 with categorized plain-Chinese changelog entries", () => {
+    expect(APP_VERSION).toBe("0.2.4");
     expect(PROJECT_GITHUB_URL).toBe("https://github.com/lj331/alight");
-    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(9);
-    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.3");
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThanOrEqual(10);
+    expect(CHANGELOG_ENTRIES[0].version).toBe("0.2.4");
 
     const forbiddenJargon =
       /\b(Tauri|Cloak|BOM|WMI|UAC|IPC|settings\.json|vault\.json)\b|版本规则|双层仓库|二次构建/i;

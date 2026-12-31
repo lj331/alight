@@ -25,6 +25,7 @@ export default defineConfig({
         main: resolve(__dirname, "index.html"),
         settings: resolve(__dirname, "settings.html"),
         tray: resolve(__dirname, "tray.html"),
+        tailremoteOffline: resolve(__dirname, "tailremote-offline.html"),
       },
     },
   },

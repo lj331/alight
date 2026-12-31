@@ -63,12 +63,28 @@ pub struct SavedPoint {
     pub y: i32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedViewerBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub monitor_key: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WindowPositionsStore {
     #[serde(default)]
     pub main: HashMap<String, SavedPoint>,
     #[serde(default)]
     pub settings: HashMap<String, SavedPoint>,
+    #[serde(default)]
+    pub tailremote_viewers: HashMap<String, SavedViewerBounds>,
 }
 
 pub struct WindowState {
@@ -102,6 +118,282 @@ pub struct WindowState {
     pub frontend_blur_suppress: AtomicBool,
     pub appearance_preview_active: AtomicBool,
     pub preview_dock_side: AtomicI8,
+    pub contrast_guard: AtomicBool,
+    pub backdrop_luma_grid: Mutex<Option<crate::backdrop_luma::MonitorLumaGrid>>,
+    pub backdrop_luma_gen: AtomicU64,
+    pub backdrop_luma_last_emit: Mutex<Option<Instant>>,
+    pub backdrop_luma_last: Mutex<Option<crate::backdrop_luma::BackdropLumaPayload>>,
+    pub main_uncloaked_gen: AtomicU64,
+    pub main_ready: AtomicBool,
+    pub main_paint_sync_started: Mutex<Option<Instant>>,
+}
+
+static LOGGED_FIRST_LUMA_SAMPLE: AtomicBool = AtomicBool::new(false);
+static LOGGED_PAINT_SYNC_COUNT: AtomicU32 = AtomicU32::new(0);
+
+fn should_sample_backdrop_luma(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<WindowState>() else {
+        return false;
+    };
+    if !state.contrast_guard.load(Ordering::SeqCst) {
+        return false;
+    }
+    if !current_effective_is_dark(app) {
+        return false;
+    }
+    let mat = state
+        .material
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    mat == "acrylic" || mat == "blur"
+}
+
+fn emit_backdrop_luma(app: &AppHandle, payload: crate::backdrop_luma::BackdropLumaPayload) {
+    if let Some(state) = app.try_state::<WindowState>() {
+        if let Ok(mut guard) = state.backdrop_luma_last_emit.lock() {
+            *guard = Some(Instant::now());
+        }
+        if let Ok(mut guard) = state.backdrop_luma_last.lock() {
+            *guard = Some(payload);
+        }
+    }
+    let _ = app.emit("launcher://backdrop-luma", payload);
+}
+
+fn finish_main_uncloak_on_main(
+    app: &AppHandle,
+    show_gen: u64,
+    flush_dwm: bool,
+    from_fallback: bool,
+) {
+    let should_uncloak = app
+        .try_state::<WindowState>()
+        .map(|s| {
+            s.visible.load(Ordering::SeqCst)
+                && s.main_show_gen.load(Ordering::SeqCst) == show_gen
+                && s.main_uncloaked_gen.swap(show_gen, Ordering::SeqCst) != show_gen
+        })
+        .unwrap_or(false);
+    if !should_uncloak {
+        return;
+    }
+
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let is_preview = app
+        .try_state::<WindowState>()
+        .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
+        .unwrap_or(false);
+    if is_preview {
+        return;
+    }
+
+    let paint_sync_elapsed_ms = if flush_dwm {
+        app.try_state::<WindowState>()
+            .and_then(|s| s.main_paint_sync_started.lock().ok().and_then(|mut g| g.take()))
+            .map(|t| t.elapsed().as_millis())
+    } else {
+        None
+    };
+
+    if let Some(state) = app.try_state::<WindowState>() {
+        if let Ok(mut guard) = state.last_shown.lock() {
+            *guard = Some(Instant::now());
+        }
+    }
+
+    let hwnd_opt = win.hwnd().ok().map(|h| HWND(h.0 as *mut c_void));
+    if let Some(hwnd) = hwnd_opt {
+        set_hidden_interaction(hwnd, false);
+        if flush_dwm {
+            if let Some(elapsed_ms) = paint_sync_elapsed_ms {
+                if from_fallback {
+                    logger::warn(
+                        "window",
+                        &format!(
+                            "backdrop paint sync fallback triggered after {elapsed_ms}ms (show_gen={show_gen})"
+                        ),
+                    );
+                } else {
+                    let count = LOGGED_PAINT_SYNC_COUNT.fetch_add(1, Ordering::SeqCst);
+                    if count < 5 || elapsed_ms >= 80 {
+                        logger::info(
+                            "window",
+                            &format!(
+                                "backdrop paint sync completed in {elapsed_ms}ms (show_gen={show_gen})"
+                            ),
+                        );
+                    }
+                }
+            }
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+        }
+        set_cloaked(hwnd, false);
+        unsafe {
+            if !SetForegroundWindow(hwnd).as_bool() {
+                let _ = win.set_focus();
+            }
+        }
+    } else {
+        if flush_dwm {
+            if let Some(elapsed_ms) = paint_sync_elapsed_ms {
+                if from_fallback {
+                    logger::warn(
+                        "window",
+                        &format!(
+                            "backdrop paint sync fallback triggered after {elapsed_ms}ms (show_gen={show_gen})"
+                        ),
+                    );
+                } else {
+                    let count = LOGGED_PAINT_SYNC_COUNT.fetch_add(1, Ordering::SeqCst);
+                    if count < 5 || elapsed_ms >= 80 {
+                        logger::info(
+                            "window",
+                            &format!(
+                                "backdrop paint sync completed in {elapsed_ms}ms (show_gen={show_gen})"
+                            ),
+                        );
+                    }
+                }
+            }
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+        }
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    let _ = app.emit("launcher://shown", ());
+
+    let default_ime = app
+        .try_state::<WindowState>()
+        .and_then(|s| s.default_input_method.lock().ok().map(|g| g.clone()))
+        .unwrap_or_else(|| "en".into());
+    if default_ime != "off" {
+        let ui_tsf_clsid = query_active_tsf_clsid();
+        let ime_app = app.clone();
+        std::thread::spawn(move || {
+            apply_default_ime_for_show(&ime_app, show_gen, ui_tsf_clsid);
+        });
+    }
+}
+
+fn confirm_main_backdrop_painted_inner(app: &AppHandle, show_gen: u64, from_fallback: bool) {
+    let still_waiting = app
+        .try_state::<WindowState>()
+        .map(|s| {
+            s.visible.load(Ordering::SeqCst)
+                && s.main_show_gen.load(Ordering::SeqCst) == show_gen
+                && s.main_uncloaked_gen.load(Ordering::SeqCst) != show_gen
+        })
+        .unwrap_or(false);
+    if !still_waiting {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        finish_main_uncloak_on_main(&handle, show_gen, true, from_fallback);
+    });
+}
+
+pub fn confirm_main_backdrop_painted(app: &AppHandle, show_gen: u64) {
+    confirm_main_backdrop_painted_inner(app, show_gen, false);
+}
+
+fn log_backdrop_sample_if_needed(tag: &str, p: &crate::backdrop_luma::BackdropLumaPayload) {
+    let is_first = !LOGGED_FIRST_LUMA_SAMPLE.swap(true, Ordering::SeqCst);
+    if is_first || p.elapsed_us >= 25000 {
+        logger::info(
+            "window",
+            &format!(
+                "backdrop luma ({tag}) elapsed={}us ({:.2}ms) top={:.2} body={:.2} bottom={:.2} overall={:.2}",
+                p.elapsed_us,
+                p.elapsed_us as f64 / 1000.0,
+                p.top,
+                p.body,
+                p.bottom,
+                p.overall
+            ),
+        );
+    }
+}
+
+fn schedule_outer_ring_sample(app: &AppHandle, x: i32, y: i32, w: i32, h: i32, delay_ms: u64) {
+    let Some(state) = app.try_state::<WindowState>() else {
+        return;
+    };
+    let gen = state.backdrop_luma_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+        let still_valid = handle
+            .try_state::<WindowState>()
+            .map(|s| {
+                s.backdrop_luma_gen.load(Ordering::SeqCst) == gen
+                    && s.visible.load(Ordering::SeqCst)
+            })
+            .unwrap_or(false);
+        if !still_valid {
+            return;
+        }
+        if !should_sample_backdrop_luma(&handle) {
+            emit_backdrop_luma(&handle, crate::backdrop_luma::BackdropLumaPayload::default());
+            return;
+        }
+        let bounds = crate::backdrop_luma::virtual_screen_bounds();
+        if let Some(payload) = crate::backdrop_luma::sample_outer_ring_luma(x, y, w, h, bounds) {
+            let latest_ok = handle
+                .try_state::<WindowState>()
+                .map(|s| {
+                    s.backdrop_luma_gen.load(Ordering::SeqCst) == gen
+                        && s.visible.load(Ordering::SeqCst)
+                })
+                .unwrap_or(false);
+            if latest_ok {
+                log_backdrop_sample_if_needed("ring", &payload);
+                emit_backdrop_luma(&handle, payload);
+            }
+        }
+    });
+}
+
+pub fn refresh_backdrop_luma_if_visible(app: &AppHandle) {
+    if !is_main_visible(app) {
+        return;
+    }
+    if !should_sample_backdrop_luma(app) {
+        if let Some(state) = app.try_state::<WindowState>() {
+            state.backdrop_luma_gen.fetch_add(1, Ordering::SeqCst);
+        }
+        emit_backdrop_luma(app, crate::backdrop_luma::BackdropLumaPayload::default());
+        return;
+    }
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+        return;
+    };
+    let w = size.width as i32;
+    let h = size.height as i32;
+    let from_grid = app
+        .try_state::<WindowState>()
+        .and_then(|s| s.backdrop_luma_grid.lock().ok().and_then(|g| g.as_ref().and_then(|grid| grid.query_rect(pos.x, pos.y, w, h))));
+    if let Some(payload) = from_grid {
+        emit_backdrop_luma(app, payload);
+    } else {
+        schedule_outer_ring_sample(app, pos.x, pos.y, w, h, 30);
+    }
 }
 
 const MAIN_WIN_LOGICAL_W: f64 = 680.0;
@@ -165,7 +457,38 @@ pub fn format_monitor_key(
     format!("{name}|{pos_x},{pos_y},{width}x{height}")
 }
 
-fn monitor_key(monitor: &tauri::Monitor) -> String {
+pub(crate) fn get_viewer_bounds(app: &AppHandle, device_id: &str) -> Option<SavedViewerBounds> {
+    let state = app.try_state::<WindowState>()?;
+    let guard = state.positions.lock().ok()?;
+    guard.tailremote_viewers.get(device_id).cloned()
+}
+
+pub(crate) fn save_viewer_bounds(
+    app: &AppHandle,
+    device_id: &str,
+    bounds: SavedViewerBounds,
+) {
+    let Some(state) = app.try_state::<WindowState>() else {
+        return;
+    };
+    let changed = if let Ok(mut store) = state.positions.lock() {
+        if store.tailremote_viewers.get(device_id) == Some(&bounds) {
+            false
+        } else {
+            store
+                .tailremote_viewers
+                .insert(device_id.to_string(), bounds);
+            true
+        }
+    } else {
+        false
+    };
+    if changed {
+        schedule_save_positions(app);
+    }
+}
+
+pub(crate) fn monitor_key(monitor: &tauri::Monitor) -> String {
     let name = monitor
         .name()
         .map(|s| s.as_str())
@@ -452,6 +775,30 @@ fn set_hidden_interaction(hwnd: HWND, hidden: bool) {
     }
 }
 
+/// Keeps a cloaked HWND completely invisible, disabled, click-through, and non-activating,
+/// while lifting it out of HWND_BOTTOM so Chromium's occlusion tracker lets Viz rasterize
+/// and commit frames normally.
+fn set_cloaked_paint_ready(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let _ = EnableWindow(hwnd, BOOL(0));
+        let _ = SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            (ex | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as i32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 static SETTINGS_CREATING: AtomicBool = AtomicBool::new(false);
 
 struct CreatingGuard;
@@ -597,7 +944,7 @@ pub fn current_effective_is_dark(app: &AppHandle) -> bool {
     resolve_is_dark(&mode)
 }
 
-fn apply_dwm_chrome_flags(hwnd: HWND, is_dark: bool) {
+pub(crate) fn apply_dwm_chrome_flags(hwnd: HWND, is_dark: bool) {
     unsafe {
         let dark: u32 = if is_dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -852,6 +1199,7 @@ pub fn apply_theme_to_all_windows(
     if let Some(tray_win) = app.get_webview_window("tray-menu") {
         apply_tray_menu_surface(&tray_win, is_dark);
     }
+    crate::tailremote_viewer::sync_theme(app, is_dark);
 }
 
 fn find_webview_render_hwnd(main_hwnd: HWND) -> Option<HWND> {
@@ -927,7 +1275,7 @@ fn find_webview_focus_hwnd(main_hwnd: HWND) -> HWND {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImeProfileKind {
+pub(crate) enum ImeProfileKind {
     MicrosoftBuiltIn,
     ThirdPartyChinese,
     NonChineseLayout,
@@ -1213,9 +1561,13 @@ fn is_show_still_active_and_untyped(app: &AppHandle, expected_show_gen: u64) -> 
     (active, typed)
 }
 
-fn is_main_foreground(main_hwnd: HWND) -> bool {
+pub(crate) fn is_hwnd_foreground(hwnd: HWND) -> bool {
     let fg = unsafe { GetForegroundWindow() };
-    fg == main_hwnd || unsafe { GetAncestor(fg, GA_ROOT) } == main_hwnd
+    fg == hwnd || unsafe { GetAncestor(fg, GA_ROOT) } == hwnd
+}
+
+fn is_main_foreground(main_hwnd: HWND) -> bool {
+    is_hwnd_foreground(main_hwnd)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1615,9 +1967,10 @@ fn handle_system_theme_changed(app: &AppHandle) {
         "launcher://system-theme-changed",
         json!({ "isDark": is_dark }),
     );
+    refresh_backdrop_luma_if_visible(app);
 }
 
-fn apply_webview_low_memory(window: &WebviewWindow) {
+pub(crate) fn apply_webview_low_memory(window: &WebviewWindow) {
     let _ = window.with_webview(|wv| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -1679,13 +2032,292 @@ fn suspend_main_webview_if_idle(app: &AppHandle, expected_gen: u64) {
     });
 }
 
-fn schedule_auxiliary_trim(app: &AppHandle) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImeSnapshot {
+    pub was_chinese: bool,
+    pub kind: ImeProfileKind,
+}
+
+pub(crate) fn snapshot_ime_for_hwnd(top_hwnd: HWND) -> Option<ImeSnapshot> {
+    let target = find_webview_focus_hwnd(top_hwnd);
+    let ime_hwnd = unsafe { ImmGetDefaultIMEWnd(target) };
+    let fallback_ime = unsafe { ImmGetDefaultIMEWnd(top_hwnd) };
+    let query_hwnd = if !ime_hwnd.0.is_null() {
+        ime_hwnd
+    } else if !fallback_ime.0.is_null() {
+        fallback_ime
+    } else {
+        return None;
+    };
+    let profile = detect_ime_profile_for_hwnd(target, query_active_tsf_clsid());
+    let (conv, open) = query_ime_raw(query_hwnd);
+    Some(ImeSnapshot {
+        was_chinese: is_ime_chinese(profile.kind, conv, open),
+        kind: profile.kind,
+    })
+}
+
+fn run_generic_ime_pass<F>(
+    top_hwnd: HWND,
+    ime_hwnd: HWND,
+    root_ime_hwnd: HWND,
+    profile: &ImeProfileInfo,
+    want_zh: bool,
+    pass: &str,
+    force_s1: bool,
+    should_continue: &F,
+) -> ImePassOutcome
+where
+    F: Fn() -> bool,
+{
+    if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+        return ImePassOutcome::AbortedOrFailed;
+    }
+    if profile.kind == ImeProfileKind::NonChineseLayout {
+        return if want_zh {
+            ImePassOutcome::AbortedOrFailed
+        } else {
+            ImePassOutcome::NoChangeNeeded
+        };
+    }
+
+    let (conv_before, open_before) = query_ime_raw(ime_hwnd);
+    let already_matched = if want_zh {
+        is_ime_chinese(profile.kind, conv_before, open_before)
+    } else {
+        is_ime_english(profile.kind, conv_before, open_before)
+    };
+    if !force_s1 && already_matched {
+        return ImePassOutcome::NoChangeNeeded;
+    }
+
+    if !want_zh {
+        if profile.kind == ImeProfileKind::MicrosoftBuiltIn {
+            send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+            std::thread::sleep(Duration::from_millis(15));
+            if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+                return ImePassOutcome::AbortedOrFailed;
+            }
+            let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+            if is_ime_english(profile.kind, conv_s1, open_s1) {
+                return ImePassOutcome::Switched;
+            }
+            send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETOPENSTATUS, 0);
+            std::thread::sleep(Duration::from_millis(15));
+            if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+                return ImePassOutcome::AbortedOrFailed;
+            }
+            let (conv_s2, open_s2) = query_ime_raw(ime_hwnd);
+            if is_ime_english(profile.kind, conv_s2, open_s2) {
+                return ImePassOutcome::Switched;
+            }
+        } else {
+            let had_native_before = (conv_before & IME_CMODE_NATIVE) != 0;
+            let mut conv_dropped_native = false;
+            let mut cur_conv = conv_before;
+            let mut cur_open = open_before;
+
+            if had_native_before || (force_s1 && open_before == 0) {
+                send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+                std::thread::sleep(Duration::from_millis(15));
+                if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+                    return ImePassOutcome::AbortedOrFailed;
+                }
+                let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+                cur_conv = conv_s1;
+                cur_open = open_s1;
+                conv_dropped_native = had_native_before && (conv_s1 & IME_CMODE_NATIVE) == 0;
+                if is_ime_english(profile.kind, conv_s1, open_s1) {
+                    return ImePassOutcome::Switched;
+                }
+            }
+            if cur_open != 0 {
+                send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETOPENSTATUS, 0);
+                if (cur_conv & IME_CMODE_NATIVE) != 0 {
+                    send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETCONVERSIONMODE, 0);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+                    return ImePassOutcome::AbortedOrFailed;
+                }
+                let (conv_s2, open_s2) = query_ime_raw(ime_hwnd);
+                if is_ime_english(profile.kind, conv_s2, open_s2) {
+                    return ImePassOutcome::Switched;
+                }
+                if conv_dropped_native {
+                    return ImePassOutcome::SwitchedViaConversionOpen1;
+                }
+            }
+        }
+    } else {
+        send_ime_control_both(ime_hwnd, root_ime_hwnd, IMC_SETOPENSTATUS, 1);
+        send_ime_control_both(
+            ime_hwnd,
+            root_ime_hwnd,
+            IMC_SETCONVERSIONMODE,
+            (IME_CMODE_NATIVE | IME_CMODE_SYMBOL) as isize,
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+            return ImePassOutcome::AbortedOrFailed;
+        }
+        let (conv_s1, open_s1) = query_ime_raw(ime_hwnd);
+        if is_ime_chinese(profile.kind, conv_s1, open_s1) {
+            return ImePassOutcome::Switched;
+        }
+        if pass == "1" && open_before == 0 && conv_before == 0 {
+            return ImePassOutcome::AbortedOrFailed;
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(350);
+    while any_ime_blocking_modifier_down() {
+        if !should_continue() || Instant::now() >= deadline {
+            return ImePassOutcome::AbortedOrFailed;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+        return ImePassOutcome::AbortedOrFailed;
+    }
+    let (conv_pre, open_pre) = query_ime_raw(ime_hwnd);
+    let pre_matched = if want_zh {
+        is_ime_chinese(profile.kind, conv_pre, open_pre)
+    } else {
+        is_ime_english(profile.kind, conv_pre, open_pre)
+    };
+    if pre_matched {
+        return ImePassOutcome::Switched;
+    }
+
+    send_clean_left_shift_tap();
+    std::thread::sleep(Duration::from_millis(25));
+    let (final_conv, final_open) = query_ime_raw(ime_hwnd);
+    let matched = if want_zh {
+        is_ime_chinese(profile.kind, final_conv, final_open)
+    } else {
+        is_ime_english(profile.kind, final_conv, final_open)
+    };
+    if matched {
+        ImePassOutcome::Switched
+    } else {
+        ImePassOutcome::AbortedOrFailed
+    }
+}
+
+pub(crate) fn enforce_ime_for_hwnd<F>(top_hwnd: HWND, want_zh: bool, should_continue: F)
+where
+    F: Fn() -> bool,
+{
+    let mut target_opt = find_webview_render_hwnd(top_hwnd);
+    if target_opt.is_none() {
+        let mut cls_buf = [0u16; 64];
+        let cls_len = unsafe { GetClassNameW(top_hwnd, &mut cls_buf) };
+        let is_chromium_like = if cls_len > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+            cls.contains("Chrome") || cls.contains("WebView") || cls.contains("WRY")
+        } else {
+            false
+        };
+        if is_chromium_like {
+            let wait_deadline = Instant::now() + Duration::from_millis(80);
+            while Instant::now() < wait_deadline {
+                if !should_continue() {
+                    return;
+                }
+                if is_hwnd_foreground(top_hwnd) {
+                    if let Some(render_hwnd) = find_webview_render_hwnd(top_hwnd) {
+                        target_opt = Some(render_hwnd);
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+        return;
+    }
+    let target = target_opt.unwrap_or_else(|| find_webview_focus_hwnd(top_hwnd));
+    let ime_hwnd_raw = unsafe { ImmGetDefaultIMEWnd(target) };
+    let root_ime_hwnd = unsafe { ImmGetDefaultIMEWnd(top_hwnd) };
+    let ime_hwnd = if !ime_hwnd_raw.0.is_null() {
+        ime_hwnd_raw
+    } else if !root_ime_hwnd.0.is_null() {
+        root_ime_hwnd
+    } else {
+        return;
+    };
+    let profile = detect_ime_profile_for_hwnd(target, query_active_tsf_clsid());
+    let pass1_outcome = run_generic_ime_pass(
+        top_hwnd,
+        ime_hwnd,
+        root_ime_hwnd,
+        &profile,
+        want_zh,
+        "1",
+        true,
+        &should_continue,
+    );
+
+    std::thread::sleep(Duration::from_millis(80));
+    if !should_continue() || !is_hwnd_foreground(top_hwnd) {
+        return;
+    }
+    let target2 = find_webview_focus_hwnd(top_hwnd);
+    let ime_hwnd2_raw = unsafe { ImmGetDefaultIMEWnd(target2) };
+    let ime_hwnd2 = if !ime_hwnd2_raw.0.is_null() {
+        ime_hwnd2_raw
+    } else if !root_ime_hwnd.0.is_null() {
+        root_ime_hwnd
+    } else {
+        return;
+    };
+    let profile2 = detect_ime_profile_for_hwnd(target2, query_active_tsf_clsid());
+    let (conv2, open2) = query_ime_raw(ime_hwnd2);
+    let need_pass2 = if !want_zh && pass1_outcome == ImePassOutcome::SwitchedViaConversionOpen1 {
+        (conv2 & IME_CMODE_NATIVE) != 0
+    } else if want_zh {
+        !is_ime_chinese(profile2.kind, conv2, open2)
+    } else {
+        !is_ime_english(profile2.kind, conv2, open2)
+    };
+    if need_pass2 {
+        let _ = run_generic_ime_pass(
+            top_hwnd,
+            ime_hwnd2,
+            root_ime_hwnd,
+            &profile2,
+            want_zh,
+            "2",
+            false,
+            &should_continue,
+        );
+    }
+}
+
+pub(crate) fn schedule_viewer_memory_trim(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        for delay_ms in [450u64, 2050u64] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if !crate::tailremote_viewer::has_open_viewers(&handle) {
+                crate::stats::trim_process_tree_working_sets();
+            } else {
+                break;
+            }
+        }
+    });
+}
+
+pub(crate) fn schedule_auxiliary_trim(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         if !is_main_visible(&handle)
             && handle.get_webview_window("settings").is_none()
             && handle.get_webview_window("tray-menu").is_none()
+            && !crate::tailremote_viewer::has_open_viewers(&handle)
         {
             crate::stats::trim_process_tree_working_sets();
         }
@@ -1810,16 +2442,31 @@ pub fn attach_main_window_handlers(app: &AppHandle, main_win: &WebviewWindow) {
                 .try_state::<WindowState>()
                 .map(|s| s.appearance_preview_active.load(Ordering::SeqCst))
                 .unwrap_or(false);
+            let is_prog = win_handle
+                .try_state::<WindowState>()
+                .map(|s| is_in_programmatic_move(&s.main_programmatic_move_until))
+                .unwrap_or(false);
             if is_preview {
-                let is_prog = win_handle
-                    .try_state::<WindowState>()
-                    .map(|s| is_in_programmatic_move(&s.main_programmatic_move_until))
-                    .unwrap_or(false);
                 if !is_prog {
                     sync_preview_window_position(&win_handle, false);
                 }
             } else {
                 record_window_position(&win_handle, &moved_win, *pos, false);
+                if !is_prog
+                    && is_main_visible(&win_handle)
+                    && should_sample_backdrop_luma(&win_handle)
+                {
+                    if let Ok(size) = moved_win.outer_size() {
+                        schedule_outer_ring_sample(
+                            &win_handle,
+                            pos.x,
+                            pos.y,
+                            size.width as i32,
+                            size.height as i32,
+                            90,
+                        );
+                    }
+                }
             }
         }
         WindowEvent::ThemeChanged(_) => {
@@ -1835,6 +2482,12 @@ pub fn configure_main_window(
     glass_opacity: f64,
     multi_monitor_mode: &str,
 ) -> String {
+    if let Some(state) = app.try_state::<WindowState>() {
+        state.main_ready.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = state.backdrop_luma_last.lock() {
+            *guard = None;
+        }
+    }
     if let Some(window) = app.get_webview_window("main") {
         let is_dark = current_effective_is_dark(app);
         let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
@@ -1845,11 +2498,17 @@ pub fn configure_main_window(
         }
         let _ = window.show();
         if let Some(hwnd) = hwnd_opt {
-            set_hidden_interaction(hwnd, true);
+            set_cloaked_paint_ready(hwnd);
         }
         let applied = apply_material_on_window(app, &window, material, glass_opacity, is_dark);
         apply_webview_low_memory(&window);
-        set_webview_visible(&window, false);
+        // Keep WebView2 visible while cloaked so Chromium commits frame 0 off-screen;
+        // on_main_window_ready pauses it and trims cold startup working set.
+        let fallback_handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1800));
+            on_main_window_ready(&fallback_handle);
+        });
         logger::info(
             "window",
             &format!("main window pre-warmed (cloaked) with material={applied}"),
@@ -1860,7 +2519,7 @@ pub fn configure_main_window(
     "solid".into()
 }
 
-fn monitor_at_cursor(window: &WebviewWindow) -> Option<tauri::Monitor> {
+pub(crate) fn monitor_at_cursor(window: &WebviewWindow) -> Option<tauri::Monitor> {
     let mut pt = POINT::default();
     let has_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
     if has_cursor {
@@ -2022,8 +2681,36 @@ fn show_main_window_existing_with_events(
     // Keep position_main_window outside with_webview to avoid main-thread window_getter! deadlocks.
     position_main_window(app, window);
 
+    // Sample behind-window luminance right BEFORE uncloaking (window is still hidden/cloaked).
+    let pre_show_luma = if should_sample_backdrop_luma(app) {
+        let sampled = if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            let res = crate::backdrop_luma::sample_rect_luma(
+                pos.x,
+                pos.y,
+                size.width as i32,
+                size.height as i32,
+            );
+            if let Some(ref p) = res {
+                log_backdrop_sample_if_needed("pre-show", p);
+            }
+            res
+        } else {
+            None
+        };
+        sampled
+    } else {
+        Some(crate::backdrop_luma::BackdropLumaPayload::default())
+    };
+
+    let prev_luma = app
+        .try_state::<WindowState>()
+        .and_then(|s| s.backdrop_luma_last.lock().ok().and_then(|g| *g));
+    let needs_paint_sync = pre_show_luma
+        .map(|luma| crate::backdrop_luma::differs_materially(prev_luma, luma))
+        .unwrap_or(false);
+
+    let raw_hwnd_isize = raw_hwnd.map(|h| h.0 as isize);
     let app_h = app.clone();
-    let win_for_wv = window.clone();
     let _ = window.with_webview(move |wv| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
         use windows_core::Interface;
@@ -2037,6 +2724,14 @@ fn show_main_window_existing_with_events(
             .unwrap_or(false);
         if !still_current {
             return;
+        }
+
+        // Lift out of HWND_BOTTOM while still cloaked so Chromium's occlusion tracker
+        // commits the updated backdrop frame to DirectComposition before uncloaking.
+        if needs_paint_sync {
+            if let Some(hwnd_raw) = raw_hwnd_isize {
+                set_cloaked_paint_ready(HWND(hwnd_raw as *mut c_void));
+            }
         }
 
         // Make WebView2 visible & resumed synchronously before activating the HWND so
@@ -2055,19 +2750,6 @@ fn show_main_window_existing_with_events(
             }
         }
 
-        let hwnd_opt = win_for_wv.hwnd().ok().map(|h| HWND(h.0 as *mut c_void));
-        if let Some(hwnd) = hwnd_opt {
-            set_hidden_interaction(hwnd, false);
-            set_cloaked(hwnd, false);
-            if !SetForegroundWindow(hwnd).as_bool() {
-                let _ = win_for_wv.set_focus();
-            }
-        } else {
-            let _ = win_for_wv.show();
-            let _ = win_for_wv.set_focus();
-        }
-
-        let _ = app_h.emit("launcher://shown", ());
         if let Some(q) = prefill {
             let _ = app_h.emit("launcher://prefill", q);
         }
@@ -2075,16 +2757,29 @@ fn show_main_window_existing_with_events(
             let _ = app_h.emit("launcher://command-triggered", json!({ "commandId": cid }));
         }
 
-        let default_ime = app_h
-            .try_state::<WindowState>()
-            .and_then(|s| s.default_input_method.lock().ok().map(|g| g.clone()))
-            .unwrap_or_else(|| "en".into());
-        if default_ime != "off" {
-            let ui_tsf_clsid = query_active_tsf_clsid();
-            let ime_app = app_h.clone();
+        if needs_paint_sync {
+            if let Some(state) = app_h.try_state::<WindowState>() {
+                if let Ok(mut guard) = state.main_paint_sync_started.lock() {
+                    *guard = Some(Instant::now());
+                }
+            }
+            if let Some(mut luma) = pre_show_luma {
+                luma.snap = true;
+                luma.show_gen = show_gen;
+                emit_backdrop_luma(&app_h, luma);
+            }
+            let fallback_app = app_h.clone();
             std::thread::spawn(move || {
-                apply_default_ime_for_show(&ime_app, show_gen, ui_tsf_clsid);
+                std::thread::sleep(Duration::from_millis(180));
+                confirm_main_backdrop_painted_inner(&fallback_app, show_gen, true);
             });
+        } else {
+            if let Some(mut luma) = pre_show_luma {
+                luma.snap = true;
+                luma.show_gen = 0;
+                emit_backdrop_luma(&app_h, luma);
+            }
+            finish_main_uncloak_on_main(&app_h, show_gen, false, false);
         }
     });
 }
@@ -2156,11 +2851,16 @@ pub fn create_main_window(app: &AppHandle) -> Result<(), String> {
     }
     let _ = win.show();
     if let Some(hwnd) = hwnd_opt {
-        set_hidden_interaction(hwnd, true);
+        set_cloaked_paint_ready(hwnd);
+    }
+    if let Some(state) = app.try_state::<WindowState>() {
+        state.main_ready.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = state.backdrop_luma_last.lock() {
+            *guard = None;
+        }
     }
     let applied = apply_material_on_window(app, &win, &material, glass_opacity, is_dark);
     apply_webview_low_memory(&win);
-    set_webview_visible(&win, false);
     if let Some(ws) = app.try_state::<WindowState>() {
         if let Ok(mut guard) = ws.material.lock() {
             *guard = applied;
@@ -2179,10 +2879,11 @@ pub fn create_main_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn on_main_window_ready(app: &AppHandle) {
-    let (should_show, prefill, command_id) = {
+    let (was_ready, should_show, prefill, command_id) = {
         let Some(state) = app.try_state::<WindowState>() else {
             return;
         };
+        let was_ready = state.main_ready.swap(true, Ordering::SeqCst);
         let show = state.main_pending_show.swap(false, Ordering::SeqCst);
         let pf = state.pending_prefill.lock().ok().and_then(|mut g| g.take());
         let cid = state
@@ -2190,7 +2891,7 @@ pub fn on_main_window_ready(app: &AppHandle) {
             .lock()
             .ok()
             .and_then(|mut g| g.take());
-        (show, pf, cid)
+        (was_ready, show, pf, cid)
     };
 
     if should_show {
@@ -2213,10 +2914,46 @@ pub fn on_main_window_ready(app: &AppHandle) {
     if let Some(cid) = command_id {
         let _ = app.emit("launcher://command-triggered", json!({ "commandId": cid }));
     }
-    if let Some(state) = app.try_state::<WindowState>() {
-        if !state.visible.load(Ordering::SeqCst) && app.get_webview_window("main").is_some() {
-            let gen = state.main_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            schedule_main_idle_cleanup(app, gen);
+    if !was_ready {
+        if let Some(state) = app.try_state::<WindowState>() {
+            if !state.visible.load(Ordering::SeqCst) && app.get_webview_window("main").is_some() {
+                let gen = state.main_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let settle_handle = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    let still_hidden = settle_handle
+                        .try_state::<WindowState>()
+                        .map(|s| {
+                            s.main_hide_gen.load(Ordering::SeqCst) == gen
+                                && !s.visible.load(Ordering::SeqCst)
+                        })
+                        .unwrap_or(false);
+                    if !still_hidden {
+                        return;
+                    }
+                    if let Some(win) = settle_handle.get_webview_window("main") {
+                        set_webview_visible(&win, false);
+                        if let Ok(raw_hwnd) = win.hwnd() {
+                            set_hidden_interaction(HWND(raw_hwnd.0 as *mut c_void), true);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let still_idle = settle_handle
+                        .try_state::<WindowState>()
+                        .map(|s| {
+                            s.main_hide_gen.load(Ordering::SeqCst) == gen
+                                && !s.visible.load(Ordering::SeqCst)
+                        })
+                        .unwrap_or(false);
+                    if still_idle
+                        && settle_handle.get_webview_window("settings").is_none()
+                        && settle_handle.get_webview_window("tray-menu").is_none()
+                    {
+                        crate::stats::trim_process_tree_working_sets();
+                    }
+                });
+                schedule_main_idle_cleanup(app, gen);
+            }
         }
     }
 }
@@ -2232,6 +2969,26 @@ pub fn dispatch_main_action(
     }
     if let Some(window) = app.get_webview_window("main") {
         if show {
+            let ready = app
+                .try_state::<WindowState>()
+                .map(|s| s.main_ready.load(Ordering::SeqCst))
+                .unwrap_or(true);
+            if !ready {
+                if let Some(state) = app.try_state::<WindowState>() {
+                    state.main_pending_show.store(true, Ordering::SeqCst);
+                    if let Some(q) = prefill {
+                        if let Ok(mut guard) = state.pending_prefill.lock() {
+                            *guard = Some(q);
+                        }
+                    }
+                    if let Some(cid) = command_id {
+                        if let Ok(mut guard) = state.pending_command_id.lock() {
+                            *guard = Some(cid);
+                        }
+                    }
+                }
+                return;
+            }
             show_main_window_existing_with_events(app, &window, prefill, command_id);
         } else {
             if let Some(q) = prefill {
@@ -2287,6 +3044,16 @@ pub fn show_main_window(app: &AppHandle) {
     }
     hide_tray_menu(app);
     if let Some(window) = app.get_webview_window("main") {
+        let ready = app
+            .try_state::<WindowState>()
+            .map(|s| s.main_ready.load(Ordering::SeqCst))
+            .unwrap_or(true);
+        if !ready {
+            if let Some(state) = app.try_state::<WindowState>() {
+                state.main_pending_show.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
         show_main_window_existing(app, &window);
     } else {
         dispatch_main_action(app, true, None, None);
@@ -2547,6 +3314,31 @@ fn sync_preview_window_position(app: &AppHandle, allow_nudge_settings: bool) {
     } else {
         let _ = main_win.set_position(PhysicalPosition::new(cx, cy));
     }
+
+    if !allow_nudge_settings && is_main_visible(app) && should_sample_backdrop_luma(app) {
+        let should_emit = app
+            .try_state::<WindowState>()
+            .and_then(|s| s.backdrop_luma_last_emit.lock().ok().map(|g| g.map(|t| t.elapsed() >= Duration::from_millis(45)).unwrap_or(true)))
+            .unwrap_or(true);
+        let from_grid = app
+            .try_state::<WindowState>()
+            .and_then(|s| {
+                s.backdrop_luma_grid
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|grid| grid.query_rect(cx, cy, mw, mh)))
+            });
+        if let Some(payload) = from_grid {
+            if let Some(st) = app.try_state::<WindowState>() {
+                st.backdrop_luma_gen.fetch_add(1, Ordering::SeqCst);
+            }
+            if should_emit {
+                emit_backdrop_luma(app, payload);
+            }
+        } else {
+            schedule_outer_ring_sample(app, cx, cy, mw, mh, 120);
+        }
+    }
 }
 
 fn show_main_window_for_preview(app: &AppHandle, window: &WebviewWindow) {
@@ -2563,6 +3355,50 @@ fn show_main_window_for_preview(app: &AppHandle, window: &WebviewWindow) {
     // Always compute & apply window positions OUTSIDE with_webview to avoid WebView2 deadlocks.
     // Do NOT attach GWLP_HWNDPARENT yet while main is still parked at HWND_BOTTOM.
     sync_preview_window_position(app, true);
+
+    // Capture a lightweight monitor luminance grid once right before uncloaking the preview window
+    // so dragging Settings + bound preview updates behind-window contrast in <0.01ms with zero flicker.
+    let pre_preview_luma = if should_sample_backdrop_luma(app) {
+        let grid_opt = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| monitor_at_cursor(window))
+            .and_then(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                crate::backdrop_luma::capture_monitor_luma_grid(
+                    mp.x,
+                    mp.y,
+                    ms.width as i32,
+                    ms.height as i32,
+                )
+            });
+        let sampled = if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            grid_opt
+                .as_ref()
+                .and_then(|g| g.query_rect(pos.x, pos.y, size.width as i32, size.height as i32))
+                .or_else(|| {
+                    crate::backdrop_luma::sample_rect_luma(
+                        pos.x,
+                        pos.y,
+                        size.width as i32,
+                        size.height as i32,
+                    )
+                })
+        } else {
+            None
+        };
+        if let Some(st) = app.try_state::<WindowState>() {
+            if let Ok(mut guard) = st.backdrop_luma_grid.lock() {
+                *guard = grid_opt;
+            }
+        }
+        sampled
+    } else {
+        Some(crate::backdrop_luma::BackdropLumaPayload::default())
+    };
+
     let settings_hwnd_opt = app
         .get_webview_window("settings")
         .and_then(|w| w.hwnd().ok())
@@ -2592,6 +3428,12 @@ fn show_main_window_for_preview(app: &AppHandle, window: &WebviewWindow) {
             if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
                 let _ = core3.Resume();
             }
+        }
+
+        if let Some(mut luma) = pre_preview_luma {
+            luma.snap = true;
+            luma.show_gen = 0;
+            emit_backdrop_luma(&app_h, luma);
         }
 
         if let Ok(raw_hwnd) = win_for_wv.hwnd() {
@@ -2662,6 +3504,16 @@ pub fn set_appearance_live_preview(app: &AppHandle, enabled: bool) -> Result<boo
     }
 
     if let Some(main_win) = app.get_webview_window("main") {
+        let ready = app
+            .try_state::<WindowState>()
+            .map(|s| s.main_ready.load(Ordering::SeqCst))
+            .unwrap_or(true);
+        if !ready {
+            if let Some(state) = app.try_state::<WindowState>() {
+                state.main_pending_show.store(true, Ordering::SeqCst);
+            }
+            return Ok(true);
+        }
         show_main_window_for_preview(app, &main_win);
         return Ok(true);
     }
@@ -2708,6 +3560,10 @@ fn hide_main_window_internal(app: &AppHandle, exiting_preview: bool) {
             return;
         }
         state.frontend_blur_suppress.store(false, Ordering::SeqCst);
+        state.backdrop_luma_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = state.backdrop_luma_grid.lock() {
+            *guard = None;
+        }
         hide_gen = Some(state.main_hide_gen.fetch_add(1, Ordering::SeqCst) + 1);
         if !exiting_preview {
             if let Ok(guard) = state.prev_foreground.lock() {
@@ -2780,7 +3636,9 @@ fn schedule_main_idle_cleanup(app: &AppHandle, gen: u64) {
             if !is_still_idle(&handle) {
                 return;
             }
-            crate::stats::trim_process_tree_working_sets();
+            if !crate::tailremote_viewer::has_open_viewers(&handle) {
+                crate::stats::trim_process_tree_working_sets();
+            }
         }
 
         let get_mode_and_secs = |h: &AppHandle| {
@@ -2811,7 +3669,8 @@ fn schedule_main_idle_cleanup(app: &AppHandle, gen: u64) {
             if elapsed_secs >= target_secs {
                 let blocked = handle.get_webview_window("settings").is_some()
                     || handle.get_webview_window("tray-menu").is_some()
-                    || crate::bridges::has_active_shell_streams(&handle);
+                    || crate::bridges::has_active_shell_streams(&handle)
+                    || crate::tailremote_viewer::has_open_viewers(&handle);
                 if blocked {
                     std::thread::sleep(Duration::from_secs(10));
                     elapsed_secs += 10;
@@ -2828,12 +3687,19 @@ fn schedule_main_idle_cleanup(app: &AppHandle, gen: u64) {
                         .unwrap_or(false);
                     let blocked_now = destroy_handle.get_webview_window("settings").is_some()
                         || destroy_handle.get_webview_window("tray-menu").is_some()
-                        || crate::bridges::has_active_shell_streams(&destroy_handle);
+                        || crate::bridges::has_active_shell_streams(&destroy_handle)
+                        || crate::tailremote_viewer::has_open_viewers(&destroy_handle);
                     if !still_idle || blocked_now {
                         return;
                     }
                     if let Some(main_win) = destroy_handle.get_webview_window("main") {
                         logger::info("window", "main window destroyed in zero-idle mode");
+                        if let Some(state) = destroy_handle.try_state::<WindowState>() {
+                            state.main_ready.store(false, Ordering::SeqCst);
+                            if let Ok(mut guard) = state.backdrop_luma_last.lock() {
+                                *guard = None;
+                            }
+                        }
                         let _ = main_win.destroy();
                         let trim_handle = destroy_handle.clone();
                         std::thread::spawn(move || {

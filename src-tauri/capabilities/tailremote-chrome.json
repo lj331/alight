@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tailremote-chrome",
+  "description": "Minimal local-only capabilities for TailRemote offline wake overlay",
+  "windows": ["tailremote-offline-*"],
+  "local": true,
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-set-focus"
+  ]
+}

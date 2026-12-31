@@ -252,18 +252,24 @@ export const ResultList: React.FC<ResultListProps> = ({
     const primaryHintVerb = isTabComplete
       ? "补全"
       : item.primaryActionLabel || "执行";
-    const secondaryModKey: "ctrl" | "shift" | "" = item.secondaryActionLabel
+    const showShiftFirst = Boolean(item.preferShiftHint && item.shiftActionLabel);
+    const secondaryModKey: "ctrl" | "shift" | "" = showShiftFirst
+      ? "shift"
+      : item.secondaryActionLabel
       ? "ctrl"
       : item.shiftActionLabel
       ? "shift"
       : "";
-    const secondaryHintKey = item.secondaryActionLabel
+    const secondaryHintKey = showShiftFirst
+      ? "Shift+Enter"
+      : item.secondaryActionLabel
       ? "Ctrl+Enter"
       : item.shiftActionLabel
       ? "Shift+Enter"
       : "";
-    const secondaryHintVerb =
-      item.secondaryActionLabel || item.shiftActionLabel || "";
+    const secondaryHintVerb = showShiftFirst
+      ? item.shiftActionLabel || ""
+      : item.secondaryActionLabel || item.shiftActionLabel || "";
 
     return (
       <div

@@ -89,6 +89,22 @@ interface ConfirmState {
   resolve: (ok: boolean) => void;
 }
 
+interface BackdropLumaPayload {
+  top: number;
+  body: number;
+  bottom: number;
+  overall: number;
+  active: boolean;
+  elapsedUs?: number;
+  snap?: boolean;
+  showGen?: number;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function detectQueryScopeColor(rawQuery: string): string | undefined {
   const q = rawQuery.trimStart().toLowerCase();
   if (!q) return undefined;
@@ -277,7 +293,53 @@ export const App: React.FC = () => {
   }, []);
 
   const launcherRef = useRef<HTMLDivElement | null>(null);
+  const backdropLumaRef = useRef<BackdropLumaPayload>({
+    top: 0,
+    body: 0,
+    bottom: 0,
+    overall: 0,
+    active: false,
+  });
   const bumpTimerRef = useRef<number | null>(null);
+
+  const applyBackdropGuardStyles = useCallback(
+    (
+      payload: BackdropLumaPayload,
+      appearance: AppSettings["core"]["appearance"]
+    ) => {
+      const el = launcherRef.current;
+      if (!el) return;
+      const enabled =
+        payload.active &&
+        appearance.contrastGuard !== false &&
+        appearance.material === "acrylic";
+      if (!enabled) {
+        el.style.setProperty("--bg-guard-top", "0");
+        el.style.setProperty("--bg-guard-body", "0");
+        el.style.setProperty("--bg-guard-bottom", "0");
+        el.style.setProperty("--bg-guard-text", "0");
+        el.style.setProperty("--bg-guard-search-extra", "0");
+        el.style.setProperty("--bg-guard-footer-extra", "0");
+        el.dataset.backdropBright = "off";
+        return;
+      }
+      const gTop = smoothstep(0.30, 0.76, payload.top);
+      const gBody = smoothstep(0.30, 0.76, payload.body);
+      const gBottom = smoothstep(0.30, 0.76, payload.bottom);
+      const gText = Math.max(gTop, gBody, gBottom);
+      const searchExtra = Math.max(0, gTop - gBody * 0.65) * 0.56 + gTop * 0.12;
+      const footerExtra =
+        Math.max(0, gBottom - gBody * 0.65) * 0.52 + gBottom * 0.12;
+      el.style.setProperty("--bg-guard-top", gTop.toFixed(3));
+      el.style.setProperty("--bg-guard-body", gBody.toFixed(3));
+      el.style.setProperty("--bg-guard-bottom", gBottom.toFixed(3));
+      el.style.setProperty("--bg-guard-text", gText.toFixed(3));
+      el.style.setProperty("--bg-guard-search-extra", searchExtra.toFixed(3));
+      el.style.setProperty("--bg-guard-footer-extra", footerExtra.toFixed(3));
+      el.dataset.backdropBright = gText >= 0.25 ? "on" : "off";
+    },
+    []
+  );
   const [heldModifier, setHeldModifier] = useState<"ctrl" | "shift" | null>(null);
   const [confirmPulseTick, setConfirmPulseTick] = useState(0);
   const [boundaryBump, setBoundaryBump] = useState<"up" | "down" | null>(null);
@@ -600,12 +662,14 @@ export const App: React.FC = () => {
     rootStyle.setProperty("--accent", accentColor || "#38bdf8");
     rootStyle.setProperty("--glass-alpha", String(effectiveAlpha));
     applyDocumentTheme(themeMode);
+    applyBackdropGuardStyles(backdropLumaRef.current, settings.core.appearance);
 
     if (themeMode !== "system" && themeMode !== undefined) return;
     return subscribeSystemTheme((isDark) => {
       applyDocumentTheme("system", isDark);
+      applyBackdropGuardStyles(backdropLumaRef.current, settingsRef.current.core.appearance);
     });
-  }, [settings.core.appearance]);
+  }, [settings.core.appearance, applyBackdropGuardStyles]);
 
   // Track held Ctrl / Shift modifiers for real-time shortcut hint pre-light
   useEffect(() => {
@@ -768,6 +832,13 @@ export const App: React.FC = () => {
       isVisibleRef.current = true;
       setIsVisible(true);
       setShownTick((t) => t + 1);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (launcherRef.current) {
+            delete launcherRef.current.dataset.lumaSnap;
+          }
+        });
+      });
       if (pendingStartupWarnRef.current) {
         showToast(pendingStartupWarnRef.current, true, 5500);
         pendingStartupWarnRef.current = null;
@@ -926,6 +997,35 @@ export const App: React.FC = () => {
         isPreviewModeRef.current = active;
         setIsPreviewMode(active);
       }),
+      listen<BackdropLumaPayload>("launcher://backdrop-luma", (event) => {
+        const p = event.payload;
+        if (!p) return;
+        receivedRealLuma = true;
+        const el = launcherRef.current;
+        if (p.snap && el) {
+          el.dataset.lumaSnap = "on";
+        }
+        backdropLumaRef.current = p;
+        applyBackdropGuardStyles(p, settingsRef.current.core.appearance);
+        if (p.showGen && p.showGen > 0) {
+          const gen = p.showGen;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                void invoke("confirm_main_backdrop_painted", {
+                  showGen: gen,
+                }).catch(() => {});
+              });
+            });
+          });
+        } else if (p.snap && el) {
+          requestAnimationFrame(() => {
+            if (launcherRef.current) {
+              delete launcherRef.current.dataset.lumaSnap;
+            }
+          });
+        }
+      }),
       listen<{ commandId?: string }>(
         "launcher://command-triggered",
         (event) => {
@@ -940,9 +1040,11 @@ export const App: React.FC = () => {
 
     let disposed = false;
     let readyCalled = false;
+    let receivedRealLuma = false;
     const markMainWindowReady = () => {
       if (disposed || readyCalled) return;
       readyCalled = true;
+      window.clearTimeout(readyTimeout);
       void invoke("main_window_ready").catch(() => {});
     };
     const readyTimeout = window.setTimeout(markMainWindowReady, 1800);
@@ -954,8 +1056,56 @@ export const App: React.FC = () => {
       scriptsInitPromise,
       modulesInitPromise,
     ]).finally(() => {
-      window.clearTimeout(readyTimeout);
-      markMainWindowReady();
+      if (disposed || readyCalled) return;
+      const appAppearance = settingsRef.current.core.appearance;
+      const isLightTheme = document.documentElement.dataset.theme === "light";
+      const shouldPrewarmBrightGuard =
+        !receivedRealLuma &&
+        !isLightTheme &&
+        appAppearance.material === "acrylic" &&
+        appAppearance.contrastGuard !== false &&
+        Boolean(launcherRef.current);
+
+      if (shouldPrewarmBrightGuard && launcherRef.current) {
+        const el = launcherRef.current;
+        el.dataset.lumaSnap = "on";
+        applyBackdropGuardStyles(
+          { top: 0.95, body: 0.95, bottom: 0.95, overall: 0.95, active: true },
+          appAppearance
+        );
+        // Wait 2x rAF so Blink actually paints and submits a bright-guard frame
+        // (compiling text-shadow & scrim GPU shaders) before restoring baseline.
+        requestAnimationFrame(() => {
+          if (disposed) return;
+          requestAnimationFrame(() => {
+            if (disposed) return;
+            if (!receivedRealLuma) {
+              applyBackdropGuardStyles(
+                backdropLumaRef.current,
+                settingsRef.current.core.appearance
+              );
+            }
+            requestAnimationFrame(() => {
+              if (disposed) return;
+              requestAnimationFrame(() => {
+                if (disposed) return;
+                if (!receivedRealLuma && launcherRef.current) {
+                  delete launcherRef.current.dataset.lumaSnap;
+                }
+                markMainWindowReady();
+              });
+            });
+          });
+        });
+      } else {
+        requestAnimationFrame(() => {
+          if (disposed) return;
+          requestAnimationFrame(() => {
+            if (disposed) return;
+            markMainWindowReady();
+          });
+        });
+      }
     });
 
     return () => {
@@ -973,7 +1123,7 @@ export const App: React.FC = () => {
         cancelAnimationFrame(focusRafRef.current);
       }
     };
-  }, [pollMemory, prefillQuery, refreshApps, refreshClashStatus, refreshScripts, registry, runtime, showToast]);
+  }, [applyBackdropGuardStyles, pollMemory, prefillQuery, refreshApps, refreshClashStatus, refreshScripts, registry, runtime, showToast]);
 
   // Zero-blocking Clash status refresh whenever main window becomes visible in root view
   useEffect(() => {

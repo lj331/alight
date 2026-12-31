@@ -81,6 +81,7 @@ pub async fn execute_tray_action(app: AppHandle, action: String) -> Result<(), S
         }
         "quit" => {
             logger::info("tray", "quit requested");
+            crate::tailremote_viewer::shutdown_all(&app);
             crate::bridges::kill_all_shell_streams(&app);
             crate::bridges::cancel_tools3000_searches(&app);
             crate::backup::maybe_backup_on_exit(&app);
